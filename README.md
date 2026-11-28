@@ -314,6 +314,14 @@ sda, mount the HDF image as DivMMC sdb, boot Esxdos from the SD card, and load B
 * Set CPU Speed to "720 MHz (overclock)"
 * Verify and Upload
 
+The build statistics are,
+```
+Memory Usage on Teensy 4.1:
+  FLASH: code:183704, data:136744, headers:8252   free for files:7797764
+   RAM1: variables:308224, code:179352, padding:17256   free for local variables:19456
+   RAM2: variables:494464  free for malloc/new:29824
+```
+
 ## Prism VTX5000 support
 
 The VTX5000 over ESP-01S uses the ESP8266 in UART-WiFi passthrough mode after establishing

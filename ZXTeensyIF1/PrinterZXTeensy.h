@@ -34,7 +34,7 @@ class PrinterZXTeensy
             int hrs = hour(timeNow);
             int mins = minute(timeNow);
             int secs = second(timeNow);
-            size_t pathLength = snprintf(outPath, PRINTER_PATH_SIZE, 
+            size_t pathLength = snprintf(outPath, PRINTER_PATH_SIZE,
                 "/printer-%04d%02d%02d-%02d%02d%02d.txt",
                 yrs, mnts, days, hrs, mins, secs);
             if ((pathLength < 4) || (pathLength >= PRINTER_PATH_SIZE))
@@ -134,7 +134,7 @@ class PrinterZXTeensy
                 do {
                     outFile.write(printerBuffer.readRaw());
                 } while (printerBuffer.canRead());
-                printDelayCount = TRIGGER_DELAY_MS;
+                printDelayCount = TRIGGER_DELAY_CNT;
             } else if (printDelayCount > 0)
             {
                 // Delay to close and commit the file to SD

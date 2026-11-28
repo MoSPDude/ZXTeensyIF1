@@ -188,6 +188,11 @@ bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
                 errorReported = true;
                 break;
             }
+            if (value > 0xFF)
+            {
+                pokeSetBit(pokeTrainerUnsupported, trainer);
+                value = 0xFF;
+            }
             if (onRequestApply)
             {
                 // Create the records to apply the POKEs
@@ -197,13 +202,7 @@ bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
                 record->bank = bank;
                 record->sourceBank = bank;
                 record->address = address;
-                if (value > 0xFF)
-                {
-                    pokeSetBit(pokeTrainerUnsupported, trainer);
-                    record->value = 0xFF;
-                } else {
-                    record->value = value;
-                }
+                record->value = value;
             }
             if (line[0] == 'Z')
             {

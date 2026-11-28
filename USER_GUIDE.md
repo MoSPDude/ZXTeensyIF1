@@ -331,8 +331,7 @@ peripheral ROMs:
 | **s / S** | Snapshot loader |
 
 Lowercase means the peripheral is enabled or present; uppercase means its ROM
-is paged in. A dash means no indicator is set for that position. When DivMMC is
-paged in, its uppercase **D** replaces the Multiface indicator. These are paging
+is paged in. A dash means no indicator is set for that position. These are paging
 flags, so several indicators can appear together even though ROM priority
 determines which one is visible to the Spectrum.
 

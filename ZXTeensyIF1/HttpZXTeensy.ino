@@ -772,7 +772,7 @@ void httpDavSendResponse(File& file, const char* filePath,
 void httpDavSendDirectory(File& directory, const char* directoryPath,
     int depth, uint16_t properties, bool propertyNames)
 {
-    if (depth > 0)
+    if (depth != 0)
     {
         File child = directory.openNextFile();
         while (child)

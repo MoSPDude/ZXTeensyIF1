@@ -2723,7 +2723,8 @@ void handleStateResetEntry()
                     RAM_PAGE_SIZE) > 0)
                 {
                     romArrayPresent |= BANK_MF128;
-                } else {
+                } else if ((romArrayPresent & BANK_MF128) == 0)
+                {
                     mf128Present = false;
                 }
 

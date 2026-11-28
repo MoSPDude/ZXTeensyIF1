@@ -418,6 +418,7 @@ bool stateBeginSave(uint8_t slot)
             stateSaveFile = SD.open(path, FILE_WRITE_BEGIN);
             if (stateSaveFile)
             {
+                stateSaveFile.truncate();
                 if (stateWriteZ80Header())
                 {
                     stateSaveActive = true;
