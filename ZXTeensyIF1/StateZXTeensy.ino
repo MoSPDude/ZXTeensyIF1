@@ -650,8 +650,8 @@ inline __attribute__((always_inline, optimize("O3"))) void stateApplyDeviceData(
     divMmcState.bankRom01 = stateRestoreDevice.divMmcAllRamBankRom01;
     divMmcState.bankRom01Locked =
         stateRestoreDevice.divMmcAllRamBankRom01Locked;
-    divMmcState.allRamActive = divMmcState.enabled &&
-        divMmcState.allRamEnabled && divMmcState.allRam;
+    divMmcState.allRamActive = (divMmcState.enabled &&
+        divMmcState.allRamEnabled && divMmcState.allRam);
     divMmcState.extRamEnabled = stateRestoreDevice.divMmcExtRamEnabled;
     mf128Enabled = stateRestoreDevice.mf128Enabled;
     spectrumBankM = stateRestoreDevice.spectrumBankM;
@@ -694,6 +694,10 @@ inline __attribute__((always_inline, optimize("O3"))) void stateApplyDeviceData(
     }
 
     // Restore the DivMMC RAM pointer
+    if (divMmcState.allRamActive)
+    {
+        PAGE_IN_ROM(ROM_DIVMMC);
+    }
     divMmcState.ramBank = stateRestoreDevice.divMmcRamBank;
     updateDivMmcRamPtrs();
 }

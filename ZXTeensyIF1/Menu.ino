@@ -2808,17 +2808,33 @@ bool menuPerformSelection(uint8_t index)
                     menuConfigChanged = true;
                     break;
                 case SETTING_ACTION_IN_GAME_TOGGLE_IF1 :
+                {
                     // Toggle between DivMMC and Interface 1
+                    // NOTE: Multiface 128 keeps DivMMC disabled until it exits
                     if (interface1Enabled)
                     {
-                        divMmcState.enabled = divMmcState.present;
+                        divMmcState.enabled = !mf128Enabled && divMmcState.present;
                         interface1Enabled = (interface1Present && !divMmcState.enabled);
                     } else {
                         interface1Enabled = interface1Present;
-                        divMmcState.enabled = (divMmcState.present && !interface1Enabled);
+                        divMmcState.enabled = (!mf128Enabled && divMmcState.present && !interface1Enabled);
                     }
                     divMmcState.romEnabled = (divMmcState.enabled && divMmcState.romPresent);
+
+                    // Update DivMMC AllRAM paging
+                    const bool allRamActive = divMmcState.enabled &&
+                        divMmcState.allRamEnabled && divMmcState.allRam;
+                    if (divMmcState.enabled && (allRamActive ||
+                        divMmcState.conMem || divMmcState.autoMap))
+                    {
+                        PAGE_IN_ROM(ROM_DIVMMC);
+                        divMmcState.allRamActive = allRamActive;
+                    } else {
+                        divMmcState.allRamActive = false;
+                        PAGE_OUT_ROM(ROM_DIVMMC);
+                    }
                     break;
+                }
                 case SETTING_ACTION_IN_GAME_TOGGLE_PRINTER :
                     // Toggle active Centronics printer
                     if (printerEnabled || lprintEnabled)
@@ -3613,6 +3629,11 @@ void menuInGameExitBasic()
 
     // Set to bank in ROM1/3
     menuRamArray[1][MEM_BANK1] |= 0x10;
+
+    // Disable DivMMC AllRAM
+    divMmcState.allRamActive = false;
+    divMmcState.allRam = false;
+    updateDivMmcRamPtrs();
 
     // Page out into 48K ROM
     romPaged = (1UL << (ROM_MENU));

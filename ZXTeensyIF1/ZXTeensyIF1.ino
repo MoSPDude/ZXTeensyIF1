@@ -3309,14 +3309,17 @@ FASTRUN void loop()
         if (!isStateOperationActive() && menuTriggerNMI &&
             (divMmcDrive == DIVMMC_NONE))
         {
-            // Prepare the in-game menu
-            menuBeginInGame();
-
-            // Trigger NMI to page in the menu ROM
-            nmiRomTarget = ROM_MENU;
-            nmiPending = true;
             menuTriggerNMI = false;
-            digitalWriteFast(NMI_PIN, 1);
+            if ((romArrayPresent & BANK_MENU) != 0)
+            {
+                // Prepare the in-game menu
+                menuBeginInGame();
+
+                // Trigger NMI to page in the menu ROM
+                nmiRomTarget = ROM_MENU;
+                nmiPending = true;
+                digitalWriteFast(NMI_PIN, 1);
+            }
         }
 
         // Trigger exit from menu with NMI, when requested
@@ -4029,7 +4032,7 @@ inline void updateRomPtr(bool pageNow)
 {
     // Enable soft ROM when page is present
     if (((romArrayPresent & romArraySelected) != 0) ||
-        divMmcState.allRamActive)
+        ((romSelected == ROM_DIVMMC) && divMmcState.allRamActive))
     {
         switch (romSelected)
         {
@@ -4270,18 +4273,24 @@ inline void writeDivMmcRomData(uint16_t address)
 
 inline void writeLprintRomData(uint16_t address)
 {
-    writeData(romPtr[address & (LPRINT_ROM_SIZE - 1)]);
+    if (romEnabled)
+    {
+        writeData(romPtr[address & (LPRINT_ROM_SIZE - 1)]);
+    }
 }
 
 inline void writeMenuRomData(uint16_t address)
 {
-    if (address >= RAM_PAGE_SIZE)
+    if (romEnabled)
     {
-        // Tranfer menu RAM data to the bus
-        writeData(menuRamPtr[address & (RAM_PAGE_SIZE - 1)]);
-    } else {
-        // Transfer soft ROM data to the bus
-        writeData(romPtr[address]);
+        if (address >= RAM_PAGE_SIZE)
+        {
+            // Tranfer menu RAM data to the bus
+            writeData(menuRamPtr[address & (RAM_PAGE_SIZE - 1)]);
+        } else {
+            // Transfer soft ROM data to the bus
+            writeData(romPtr[address]);
+        }
     }
 }
 
@@ -5076,8 +5085,13 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                     {
                         mf128Enabled = false;
                         divMmcState.enabled = divMmcState.present;
-                        divMmcState.allRamActive = divMmcState.enabled &&
+                        const bool allRamActive = divMmcState.enabled &&
                             divMmcState.allRamEnabled && divMmcState.allRam;
+                        if (allRamActive)
+                        {
+                            PAGE_IN_ROM(ROM_DIVMMC);
+                        }
+                        divMmcState.allRamActive = allRamActive;
                         divMmcState.romEnabled = (divMmcState.enabled && divMmcState.romPresent);
                         interface1Enabled = (interface1Present && !divMmcState.enabled);
                     }
@@ -5286,8 +5300,7 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
             bank &= 0x0e;
         }
         const bool pageIn = ((address & 0x10) == 0);
-        const bool driveFirst = pageIn &&
-            (((romArrayPresent & BANK_RAM) != 0) || divMmcState.allRamActive);
+        const bool driveFirst = pageIn && ((romArrayPresent & BANK_RAM) != 0);
         if (driveFirst)
         {
             // The paging window is in the upper 8KB of the new 16KB bank.
@@ -5369,14 +5382,12 @@ FASTRUN void isrNmiReadEvent()
     {
         if (target == ROM_MENU)
         {
-            if (((romArrayPresent & BANK_MENU) != 0) || divMmcState.allRamActive)
+            if ((romArrayPresent & BANK_MENU) != 0)
             {
                 writeMappedReadData(romArray[ROM_PAGE_MENU][0x66], true);
                 isrNmiPageEvent(ROM_MENU, true);
                 return;
             }
-            isrNmiPageEvent(ROM_MENU, false);
-            return;
         } else if (!mf128ActiveNMI && mf128Present &&
             (target != ROM_DIVMMC) && (target != ROM_ROM3) &&
             ((romArraySelected & (BANK_ROM0 | BANK_ROM1 | BANK_ROM3 |
@@ -5435,8 +5446,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 // Detect M1 cycle for Multiface 128 paging
                 if ((address == 0x67) && mf128ActiveNMI)
                 {
-                    const bool driveFirst = (((romArrayPresent & BANK_MF128) != 0) ||
-                        divMmcState.allRamActive);
+                    const bool driveFirst = ((romArrayPresent & BANK_MF128) != 0);
                     if (driveFirst)
                     {
                         writeMappedReadData(romArray[ROM_PAGE_MF128][0x67],
@@ -5461,8 +5471,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                     // Detect M1 cycle for DivMMC paging
                     if ((address & 0xff00) == 0x3d00)
                     {
-                        const bool driveFirst = (((romArrayPresent & BANK_DIVMMC) != 0) ||
-                            divMmcState.allRamActive);
+                        const bool driveFirst = ((romArrayPresent & BANK_DIVMMC) != 0);
                         if (driveFirst)
                         {
                             // System ROM and DivMMC use the same IF1 gate state.
