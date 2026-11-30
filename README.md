@@ -418,7 +418,9 @@ select "Hardware IDs" to find it listed as "USB\VID_2DC8&PID_200A&..."
 Once found, add the USB PID:VID code to %LOCALAPPDATA%\Arduino15\packages\teensy\hardware\avr\1.62.0\libraries\USBHost_t36\joystick.cpp,
 under JoystickController::pid_vid_mapping ,
 
-* 8BitDo M30 Wired Controller for Xbox One :- \{ 0x2dc8, 0x200a, XBOXONE, false \}
+```
+    { 0x2dc8, 0x200a, XBOXONE, false },  // 8BitDo M30 Wired Controller for Xbox One
+```
 
 ## Prism VTX5000 support
 
