@@ -304,23 +304,121 @@ I have been using BOW Commander v1.6 from https://shrek128.itch.io/bow-commander
 to copy files from the real SD card to the HDF image - mount the SD card as DivMMC
 sda, mount the HDF image as DivMMC sdb, boot Esxdos from the SD card, and load BOW.TAP.
 
-## Building the firmware
+## Firmware
+
+* Teensy 4.1
+    * Use Teensyloader to flash `ZXTEENSY.hex` to a new Teensy 4.1
+        * Updates can then be done from SD Card in the Menu
+* Pico 2 for HDMI A/V output
+    * Hold BOOTSEL and connect the Pico 2, then copy `Pico2Hdmi/Pico2Hdmi.ino.uf2` to the "RP2350" drive
+        * Updates continue to have to be done manually
+
+### Build information
+
+The committed `ZXTEENSY.hex` and `Pico2Hdmi/Pico2Hdmi.ino.uf2` were built with
+`--clean` on 2026-11-30 using Arduino CLI 1.2.0 and these board packages:
+
+| Firmware | Board package | Version |
+| --- | --- | --- |
+| ZXTeensyIF1 | Teensy (`teensy:avr`) | 1.62.0 |
+| Pico2Hdmi | Earle Philhower's Arduino-Pico (`rp2040:rp2040`) | 6.4.0 |
+
+Arduino selected the following library versions for those builds:
+
+| Library | ZXTeensyIF1 | Pico2Hdmi |
+| --- | --- | --- |
+| Adafruit BusIO | - | 1.17.4 |
+| Adafruit DVI HSTX | - | 2.1.0 |
+| Adafruit GFX Library | - | 2.0.0 |
+| Adafruit TinyUSB Library | - | 3.8.1 |
+| EEPROM | 2.0 | - |
+| SD | 2.0.0 | - |
+| SdFat | 2.1.2 | - |
+| SPI | 1.0 | 1.0 |
+| Time | 1.6.1 | - |
+| USBHost_t36 | 0.2 | - |
+| Wire | - | 1.0 |
+
+The Teensy libraries are bundled with Teensy core 1.62.0; USBHost_t36 also has
+the [HDMI patches](#usbhost_t36-library-patches) applied. The Pico build uses the
+Adafruit libraries installed in the Arduino sketchbook, including TinyUSB 3.8.1,
+and the SPI and Wire libraries bundled with Arduino-Pico 6.4.0. See
+[Pico2Hdmi/README.md](Pico2Hdmi/README.md#building) for its build settings.
+
+The ZXTeensyIF1 build statistics are,
+```
+Memory Usage on Teensy 4.1:
+  FLASH: code:193520, data:137092, headers:8328   free for files:7787524
+   RAM1: variables:306112, code:189192, padding:7416   free for local variables:21568
+   RAM2: variables:494464  free for malloc/new:29824
+```
+
+### Building the ZXTeensyIF1 firmware
 
 * Setup the Arduino IDE 2.3.6 for the Teensy 4.1
-    * "Teensy (for Arduino IDE 2.0.4 or later)" v1.60.0
+    * "Teensy (for Arduino IDE 2.0.4 or later)" v1.62.0
 * Open ZXTeensyIF1\ZXTeensyIF1.ino
 * Set Board to Teensy 4.1
 * Set Optimize to "Smallest Code with LTO"
 * Set CPU Speed to "720 MHz (overclock)"
 * Verify and Upload
 
-The build statistics are,
+### HDMI A/V output via Pico 2 over USB Serial
+
+Define `HDMI_CDC_OUTPUT` in `ZXTeensyIF1/DefinesZXTeensy.h` to enable the
+experimental `Pico2Hdmi` output. The Teensy 4.1 USB host drives the RP2350 on a
+Raspberry Pi Pico 2 as an Adafruit TinyUSB CDC Serial device. The Pico firmware
+and its build instructions are in [`Pico2Hdmi`](Pico2Hdmi/README.md).
+
+The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, and AY, generating
+video and sound over HDMI. Beeper sound is averaged into packets of 44.1 kHz unsigned
+8-bit beeper PCM, and sent to the Pico.
+
+I have been using this, and a joypad, with a 4 port USB hub - if you find problems
+with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a
+5V 2A regulator inside the ZX Spectrum - that solved my ZX Max 128 Issue 3 problems.
+
+### USBHost_t36 library patches
+
+HDMI requires two fixes to the USBHost_t36 library bundled with the Teensy core.
+Preview and apply them from the repository root:
+
+```powershell
+python tools/patch_usbhost_t36.py
+python tools/patch_usbhost_t36.py --apply
+python tools/patch_usbhost_t36.py --check
 ```
-Memory Usage on Teensy 4.1:
-  FLASH: code:185160, data:136744, headers:8844   free for files:7795716
-   RAM1: variables:308192, code:180808, padding:15800   free for local variables:19488
-   RAM2: variables:494464  free for malloc/new:29824
-```
+
+The script selects the USBHost_t36 library from the newest installed Teensy core
+and prints its path. It saves original files beside them with a `.zxteensy-hdmi.bak`
+suffix and preserves fixes that are already applied. Use `--library PATH` for a
+different Arduino installation or to select an older core. Reapply after updating
+or reinstalling the core, then compile cleanly.
+
+* In `serial.cpp`, retain the busy flag when queuing a partial packet. Otherwise
+  a subsequent write can overwrite a buffer while its USB transfer is active.
+* In `ehci.cpp`, make `USBDriverTimer::start()` and `stop()` mask only `IRQ_USBHS`,
+  preserving its previous enable state. The standard routines disable all interrupts.
+  A 64-byte serial write uses single-byte writes internally, repeatedly stopping
+  and restarting the timer even when complete packets are sent. Global masking
+  blocks the Spectrum GPIO interrupt regardless of its priority and can delay ROM
+  reads or DivMMC accesses during ESXDOS startup. This fix keeps GPIO interrupts
+  enabled while protecting the USB timer list.
+
+### 3rd party Xbox One USB gamepads
+
+You will need to find and add the USB PID:VID code for the controller to the USBHost_t36
+library.
+
+In the case of my "8BitDo M30 Wired Controller for Xbox One", under Windows 11
+Device Manager, it was the "Xbox Peripherals > Xbox Gaming Device" *NOT* the
+(virtual) HID device. Right click the device, select Properties, then Details and
+select "Hardware IDs" to find it listed as "USB\VID_2DC8&PID_200A&..."
+
+Once found, add the USB PID:VID code to %LOCALAPPDATA%\Arduino15\packages\teensy\hardware\avr\1.62.0\libraries\USBHost_t36\joystick.cpp,
+under JoystickController::pid_vid_mapping ,
+
+* 8BitDo M30 Wired Controller for Xbox One :- \{ 0x2dc8, 0x200a, XBOXONE, false \}
 
 ## Prism VTX5000 support
 
@@ -395,61 +493,6 @@ https://github.com/DonSuperfo/ZX-Max-128/blob/main/Issue%203/Modify%20for%20%2B3
     * This connects "nA14"
 * Add a 10K resistor from ground (eg. U9 pin 8) to the cathode of the new diode in place of R12
     * This is the replacement position for R12
-
-## 3rd party Xbox One USB gamepads
-
-You will need to find and add the USB PID:VID code for the controller to the USBHost_t36
-library.
-
-In the case of my "8BitDo M30 Wired Controller for Xbox One", under Windows 11
-Device Manager, it was the "Xbox Peripherals > Xbox Gaming Device" *NOT* the
-(virtual) HID device. Right click the device, select Properties, then Details and
-select "Hardware IDs" to find it listed as "USB\VID_2DC8&PID_200A&..."
-
-Once found, add the USB PID:VID code to %LOCALAPPDATA%\Arduino15\packages\teensy\hardware\avr\1.60.0\libraries\USBHost_t36\joystick.cpp,
-under JoystickController::pid_vid_mapping ,
-
-* 8BitDo M30 Wired Controller for Xbox One :- \{ 0x2dc8, 0x200a, XBOXONE, false \}
-
-## HDMI A/V output via Pico 2 over USB Serial
-
-Define `HDMI_CDC_OUTPUT` in `ZXTeensyIF1/DefinesZXTeensy.h` to enable the
-experimental `Pico2Hdmi` output. The Teensy 4.1 USB host drives the RP2350 on a
-Raspberry Pi Pico 2 as an Adafruit TinyUSB CDC Serial device. The Pico firmware
-and its build instructions are in [`Pico2Hdmi`](Pico2Hdmi/README.md).
-
-The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, and AY, generating
-video and sound over HDMI. Beeper sound is averaged into packets of 44.1 kHz unsigned
-8-bit beeper PCM, and sent to the Pico.
-
-I have been using this, and a joypad, with a 4 port USB hub - if you find problems
-with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a
-5V 2A regulator inside the ZX Spectrum - that solved my ZX Max 128 Issue 3 problems.
-
-### USBHost_t36 library patches
-
-HDMI requires two fixes to the USBHost_t36 library bundled with Teensy core
-1.60.0. Preview and apply them from the repository root:
-
-```powershell
-python tools/patch_usbhost_t36.py
-python tools/patch_usbhost_t36.py --apply
-python tools/patch_usbhost_t36.py --check
-```
-
-The script saves original files beside them with a `.zxteensy-hdmi.bak` suffix
-and preserves fixes that are already applied. Use `--library PATH` for a different
-Arduino installation. Reapply after reinstalling the core, then compile cleanly.
-
-* In `serial.cpp`, retain the busy flag when queuing a partial packet. Otherwise
-  a subsequent write can overwrite a buffer while its USB transfer is active.
-* In `ehci.cpp`, make `USBDriverTimer::start()` and `stop()` mask only `IRQ_USBHS`,
-  preserving its previous enable state. The standard routines disable all interrupts.
-  A 64-byte serial write uses single-byte writes internally, repeatedly stopping
-  and restarting the timer even when complete packets are sent. Global masking
-  blocks the Spectrum GPIO interrupt regardless of its priority and can delay ROM
-  reads or DivMMC accesses during ESXDOS startup. This fix keeps GPIO interrupts
-  enabled while protecting the USB timer list.
 
 ## ROM paging and banking
 

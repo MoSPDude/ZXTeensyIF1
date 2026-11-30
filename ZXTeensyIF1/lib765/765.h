@@ -24,7 +24,7 @@
     Software Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 */
 
-#define PATH_MAX 256
+#define LIB765_PATH_MAX 256
 
 #ifdef __cplusplus
 extern "C" {

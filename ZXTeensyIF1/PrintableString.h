@@ -8,6 +8,8 @@ class PrintableString : public Print
         String buffer;
 
     public :
+        using Print::write;
+
         size_t write(uint8_t c)
         {
             buffer.concat(char(c));

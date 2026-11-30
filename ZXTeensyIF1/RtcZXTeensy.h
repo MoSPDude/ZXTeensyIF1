@@ -73,7 +73,7 @@ class RtcZXTeensy
         }
 
     public :
-        constexpr RtcZXTeensy() : regBank(), hasHold(false), is24Hour(true),
+        RtcZXTeensy() : regBank(), hasHold(false), is24Hour(true),
             hasModified(false), needsRtcSet(false)
         {
             for (int i = 0; i < 14; ++i) {

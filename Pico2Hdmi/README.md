@@ -29,8 +29,9 @@ a separate powered USB hub.
 Prerequisites:
 
 - Arduino CLI or Arduino IDE 2.x.
-- Earle Philhower's Arduino-Pico core 6.3.0.
-- Adafruit DVI HSTX 2.1.0 and its Adafruit GFX dependency.
+- Earle Philhower's Arduino-Pico core 6.4.0.
+- Adafruit DVI HSTX 2.1.0, Adafruit GFX Library 2.0.0, and Adafruit BusIO 1.17.4.
+- Adafruit TinyUSB Library 3.8.1, installed in the Arduino sketchbook.
 - Board: **Raspberry Pi Pico 2**, ARM architecture.
 - CPU Speed menu: **150 MHz**. Adafruit DVI HSTX requires this build setting and
   configures the runtime clock itself.
@@ -52,7 +53,8 @@ From the ZXTeensyIF1 repository root:
   "Pico2Hdmi"
 ```
 
-The flashable artifact is `build/Pico2Hdmi/Pico2Hdmi.ino.uf2`.
+The flashable artifact is `build/Pico2Hdmi/Pico2Hdmi.ino.uf2`. The repository copy
+is `Pico2Hdmi/Pico2Hdmi.ino.uf2`.
 
 Adafruit DVI HSTX 2.1.0 emits a default-pinout warning while compiling its own
 source even though this sketch explicitly uses `ADAFRUIT_HSTXDVIBELL_CFG`. The

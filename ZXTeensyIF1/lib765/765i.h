@@ -95,7 +95,7 @@ typedef struct dsk_floppy_drive
 {
 /* PUBLIC variables: */
 	FLOPPY_DRIVE fdd;		/* Base class */
-	char  fdd_filename[PATH_MAX];	/* Filename to .DSK file. Before 
+	char  fdd_filename[LIB765_PATH_MAX];	/* Filename to .DSK file. Before 
 					 * changing this call fd_eject() on
                                          * the drive */
 /* PRIVATE variables: */
@@ -110,7 +110,7 @@ typedef struct libdsk_floppy_drive
 {
 /* PUBLIC variables: */
 	FLOPPY_DRIVE fdl;		/* Base class */
-	char  fdl_filename[PATH_MAX];	/* Filename to .DSK file. Before 
+	char  fdl_filename[LIB765_PATH_MAX];	/* Filename to .DSK file. Before 
 					 * changing this call fd_eject() on
                                          * the drive */
 	const char  *fdl_type;		/* LIBDSK drive type, NULL for auto */

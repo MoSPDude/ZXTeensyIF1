@@ -1,5 +1,6 @@
-"""Preview/apply the Teensy 1.60.0 USBHost_t36 fixes needed by HDMI output.
+"""Preview/apply the USBHost_t36 fixes needed by HDMI output.
 
+By default, use the library bundled with the newest installed Teensy core.
 Run with --apply to update the installed library, or --check to verify it.
 Original files are saved beside them with a .zxteensy-hdmi.bak suffix.
 """
@@ -8,6 +9,24 @@ import argparse
 import difflib
 import os
 from pathlib import Path
+
+
+def find_library():
+    hardware = Path(os.environ.get("USERPROFILE", str(Path.home()))) / \
+        "AppData/Local/Arduino15/packages/teensy/hardware/avr"
+    libraries = []
+    for library in hardware.glob("*/libraries/USBHost_t36"):
+        if not library.is_dir():
+            continue
+        try:
+            version = tuple(int(part) for part in library.parents[1].name.split("."))
+        except ValueError:
+            continue
+        libraries.append((version, library))
+    if not libraries:
+        raise FileNotFoundError("No installed Teensy USBHost_t36 library found under %s. "
+                                "Use --library PATH for a different Arduino installation." % hardware)
+    return max(libraries, key=lambda item: item[0])[1]
 
 
 def function_span(source, signature):
@@ -54,16 +73,21 @@ def patch_serial(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", type=Path, default=Path(os.environ.get("USERPROFILE", str(Path.home()))) /
-                        "AppData/Local/Arduino15/packages/teensy/hardware/avr/1.60.0/libraries/USBHost_t36")
+    parser.add_argument("--library", type=Path,
+                        help="USBHost_t36 path (default: newest installed Teensy core)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    try:
+        library = args.library if args.library is not None else find_library()
+    except FileNotFoundError as error:
+        parser.error(str(error))
+    print("USBHost_t36 library: " + str(library))
     changes = []
     # Validate both files before writing either of them.
     for name, patch in (("ehci.cpp", patch_timers), ("serial.cpp", patch_serial)):
-        path = args.library / name
+        path = library / name
         original = path.read_bytes()
         source = original.decode("utf-8").replace("\r\n", "\n")
         updated = patch(source)
