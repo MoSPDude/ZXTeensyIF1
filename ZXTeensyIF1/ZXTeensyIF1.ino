@@ -794,6 +794,7 @@ inline void zxC3OnTick() __attribute__((always_inline, hot, optimize("O3")));
 inline void stateOnTick() __attribute__((always_inline, optimize("O3")));
 #ifdef HDMI_CDC_OUTPUT
 FASTRUN void subLoop() __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void hdmiSubLoop() __attribute__((hot, optimize("O3")));
 FASTRUN void hdmiCdcOnTick() __attribute__((hot, optimize("O3")));
 #endif
 
@@ -3216,6 +3217,35 @@ void handleStateReset()
 }
 
 #ifdef HDMI_CDC_OUTPUT
+FASTRUN void hdmiSubLoop()
+{
+    // NOTE: Reset handling and HDMI sends stay outside subLoop so a packet
+    // cannot be restarted while it is yielding to foreground services
+    // NOTE: Menu Start/Stop Server actions can yield here from subLoop.
+    static bool active = false;
+    if (usbEnabled && !isGlobalStateReset() && !active)
+    {
+        active = true;
+        usbHost.Task();
+        if (hdmiCdc)
+        {
+            if (hdmiCdcConnected)
+            {
+                hdmiCdcSampleAudio();
+                hdmiCdcOnTick();
+            } else {
+                hdmiCdcBegin();
+            }
+        } else if (hdmiCdcConnected)
+        {
+            hdmiCdcConnected = false;
+            hdmiCdcBuffer.clear();
+            menuRedraw = true;
+        }
+        active = false;
+    }
+}
+
 FASTRUN void loop()
 {
     // Detect reset entry, and perform actions in reset
@@ -3227,25 +3257,11 @@ FASTRUN void loop()
     // Perform regular work
     subLoop();
 
-    // NOTE: Reset handling and HDMI sends stay outside subLoop so a packet
-    // cannot be restarted while it is yielding to foreground services
-    if (usbEnabled && !isGlobalStateReset())
-    {
-        if (hdmiCdc)
-        {
-            if (hdmiCdcConnected)
-            {
-                hdmiCdcOnTick();
-            } else {
-                hdmiCdcBegin();
-            }
-        } else if (hdmiCdcConnected)
-        {
-            hdmiCdcConnected = false;
-            hdmiCdcBuffer.clear();
-            menuRedraw = true;
-        }
-    }
+    // Perform HDMI CDC work
+    hdmiSubLoop();
+
+    // Run HTTP server actions
+    httpOnTick();
 }
 
 FASTRUN void subLoop()
@@ -3599,8 +3615,10 @@ FASTRUN void loop()
         }
     }
 
+#ifndef HDMI_CDC_OUTPUT
     // Run HTTP server actions
     httpOnTick();
+#endif
 
     // Run FDC actions
     dskController.onTick();

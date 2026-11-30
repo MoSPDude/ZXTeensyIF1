@@ -317,8 +317,8 @@ sda, mount the HDF image as DivMMC sdb, boot Esxdos from the SD card, and load B
 The build statistics are,
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:183704, data:136744, headers:8252   free for files:7797764
-   RAM1: variables:308224, code:179352, padding:17256   free for local variables:19456
+  FLASH: code:185160, data:136744, headers:8844   free for files:7795716
+   RAM1: variables:308192, code:180808, padding:15800   free for local variables:19488
    RAM2: variables:494464  free for malloc/new:29824
 ```
 

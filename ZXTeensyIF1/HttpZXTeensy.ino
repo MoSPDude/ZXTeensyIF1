@@ -257,6 +257,12 @@ bool httpWaitFor(const char *token, uint32_t timeout = 3000)
                 found = true;
             }
         }
+#ifdef HDMI_CDC_OUTPUT
+        if (!found)
+        {
+            hdmiSubLoop();
+        }
+#endif
     }
     return found;
 }
@@ -282,7 +288,23 @@ size_t httpSendData(const uint8_t *data, size_t size)
         Serial8.println(bytesSent);
         if (httpWaitFor(">"))
         {
-            Serial8.write(data, bytesSent);
+            // Keep HDMI running while the UART transmits the response.
+            size_t written = 0;
+            while (written < bytesSent)
+            {
+                size_t count = Serial8.availableForWrite();
+                if (count > (bytesSent - written))
+                {
+                    count = bytesSent - written;
+                }
+                if (count > 0)
+                {
+                    written += Serial8.write(data + written, count);
+                }
+#ifdef HDMI_CDC_OUTPUT
+                hdmiSubLoop();
+#endif
+            }
             if (!httpWaitFor(HTTP_STRINGS[HTTP_STR_AT_SEND_OK]))
             {
                 break;
@@ -492,6 +514,9 @@ void httpPerformGet(bool sendBody)
                 httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_LINK_END]);
                 tmpFile.close();
                 tmpFile = file.openNextFile();
+#ifdef HDMI_CDC_OUTPUT
+                hdmiSubLoop();
+#endif
             }
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_END]);
             if (httpResponseOverflow)
@@ -518,6 +543,9 @@ void httpPerformGet(bool sendBody)
                     size_t size = file.read(httpContentBuffer,
                         ((CONTENT_BUFFER_SIZE / MAX_TX_PACKET_SIZE) *
                             MAX_TX_PACKET_SIZE));
+#ifdef HDMI_CDC_OUTPUT
+                    hdmiSubLoop();
+#endif
                     size_t sent = httpSendData(httpContentBuffer, size);
                     bytesSent += sent;
                     if (sent != size)
@@ -798,6 +826,9 @@ void httpDavSendDirectory(File& directory, const char* directoryPath,
             }
             child.close();
             child = directory.openNextFile();
+#ifdef HDMI_CDC_OUTPUT
+            hdmiSubLoop();
+#endif
         }
     }
 }
@@ -1408,6 +1439,9 @@ bool httpCopyPath(const char* sourcePath, const char* destinationPath,
                             return false;
                         }
                         child = source.openNextFile();
+#ifdef HDMI_CDC_OUTPUT
+                        hdmiSubLoop();
+#endif
                     }
                 }
                 source.close();
@@ -1421,6 +1455,9 @@ bool httpCopyPath(const char* sourcePath, const char* destinationPath,
                 int count = source.read(httpPacketBuffer, PACKET_BUFFER_SIZE);
                 success = (count > 0) &&
                     (destination.write(httpPacketBuffer, count) == (size_t)count);
+#ifdef HDMI_CDC_OUTPUT
+                hdmiSubLoop();
+#endif
             }
             destination.close();
             source.close();
@@ -1581,6 +1618,9 @@ void httpPerformDelete(const char* decodedPath, bool isChild)
                     httpPerformDelete(childPath, true);
                 }
                 child = file.openNextFile();
+#ifdef HDMI_CDC_OUTPUT
+                hdmiSubLoop();
+#endif
             }
             file.close();
 
@@ -1632,6 +1672,9 @@ void httpContinuePut(uint8_t* data, size_t size)
     if ((size > 0) && httpUploadFile)
     {
         size_t bytesWritten = httpUploadFile.write(data, size);
+#ifdef HDMI_CDC_OUTPUT
+        hdmiSubLoop();
+#endif
         httpUploadBytesWritten += bytesWritten;
         if (bytesWritten != size)
         {
@@ -1963,6 +2006,10 @@ bool httpReadByte(uint8_t* value, uint32_t timeout = 3000)
         {
             *value = Serial8.read();
             result = true;
+#ifdef HDMI_CDC_OUTPUT
+        } else {
+            hdmiSubLoop();
+#endif
         }
     }
     return result;
@@ -2020,16 +2067,24 @@ size_t httpReceiveData(uint8_t connectionId, uint8_t* data, size_t size)
                     while ((received < actualLength) &&
                         ((millis() - start) < HTTP_REQUEST_TIMEOUT_MS))
                     {
-                        if (Serial8.available())
+                        size_t count = Serial8.available();
+                        if (count > (actualLength - received))
                         {
-                            size_t count = Serial8.readBytes(data + received,
-                                actualLength - received);
-                            if (count > 0)
-                            {
-                                received += count;
-                                start = millis();
-                            }
+                            count = actualLength - received;
                         }
+                        if (count > 0)
+                        {
+                            // Consume only buffered payload, leaving AT replies
+                            // for the response parser after the transfer.
+                            for (size_t i = 0; i < count; ++i)
+                            {
+                                data[received++] = Serial8.read();
+                            }
+                            start = millis();
+                        }
+#ifdef HDMI_CDC_OUTPUT
+                        hdmiSubLoop();
+#endif
                     }
                     if ((received == actualLength) &&
                         httpWaitFor(HTTP_STRINGS[HTTP_STR_AT_OK]))
@@ -2296,7 +2351,13 @@ void httpStartServer()
         if (httpWaitFor(HTTP_STRINGS[HTTP_STR_AT_IP_REPLY]))
         {
             char ipAddress[MAX_PATH];
-            size_t length = Serial8.readBytesUntil('\"', ipAddress, (MAX_PATH - 1));
+            size_t length = 0;
+            uint8_t value;
+            while ((length < (MAX_PATH - 1)) &&
+                httpReadByte(&value, Serial8.getTimeout()) && (value != '\"'))
+            {
+                ipAddress[length++] = value;
+            }
             ipAddress[length] = 0;
             if (strncmp(HTTP_STRINGS[HTTP_STR_NO_IP], ipAddress, 7) != 0)
             {
