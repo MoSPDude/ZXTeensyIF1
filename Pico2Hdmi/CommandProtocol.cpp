@@ -61,6 +61,7 @@ void CommandParser::pushPacket(const uint8_t *data, size_t size) {
 
 void CommandParser::push(uint8_t byte) {
   constexpr uint8_t kIncrementalFlag = 0x01;
+  constexpr uint8_t kDecrementingFlag = 0x04;
   constexpr uint8_t kAudioValidFlag = 0x02;
   constexpr uint8_t kEscape = 0xb6;
   constexpr uint8_t kRunEnd = 0xe0;
@@ -106,6 +107,8 @@ void CommandParser::push(uint8_t byte) {
         }
         pendingByteCount_ = 0;
         if (!audioOnly && (extension & kIncrementalFlag) != 0) {
+          incrementalAddressStep_ = (extension & kDecrementingFlag) != 0 ? -1 : 1;
+          incrementalData_ = message_[2];
           state_ = State::kIncrementalData;
         }
       }
@@ -115,22 +118,34 @@ void CommandParser::push(uint8_t byte) {
       if (byte == kEscape) {
         state_ = State::kIncrementalEscape;
       } else {
-        incrementalAddress_ = static_cast<uint16_t>(incrementalAddress_ + 1);
+        incrementalAddress_ = static_cast<uint16_t>(
+            incrementalAddress_ + incrementalAddressStep_);
+        incrementalData_ = byte;
         dispatchWrite(incrementalAddress_, byte);
       }
       break;
 
     case State::kIncrementalEscape:
       if (byte == kEscape) {
-        incrementalAddress_ = static_cast<uint16_t>(incrementalAddress_ + 1);
+        incrementalAddress_ = static_cast<uint16_t>(
+            incrementalAddress_ + incrementalAddressStep_);
+        incrementalData_ = kEscape;
         dispatchWrite(incrementalAddress_, kEscape);
+        state_ = State::kIncrementalData;
+      } else if (byte <= 0x7f) {
+        // Count the preceding data byte as the first copy. Dispatch every
+        // additional write so repeated data retains normal raster ordering.
+        for (uint8_t copy = 1; copy < byte; ++copy) {
+          incrementalAddress_ = static_cast<uint16_t>(
+              incrementalAddress_ + incrementalAddressStep_);
+          dispatchWrite(incrementalAddress_, incrementalData_);
+        }
         state_ = State::kIncrementalData;
       } else if (byte == kRunEnd) {
         state_ = State::kMessage;
       } else {
-        // Only B6 B6 (escaped data) and B6 E0 (end of run) are valid. Treat
-        // the unexpected byte as the first byte of a new message so a damaged
-        // run has a bounded effect on the following stream.
+        // Bound an invalid escape to this packet. Treat the unexpected byte
+        // as the first byte of a new message to retain stream recovery.
         protocolCounters.framingErrors =
             protocolCounters.framingErrors + 1;
         message_[0] = byte;
@@ -152,6 +167,8 @@ void CommandParser::push(uint8_t byte) {
 void CommandParser::dispatchWrite(uint16_t address, uint8_t data) {
   constexpr uint16_t kRasterTimestampMask = 0xff00;
   constexpr uint16_t kRasterTimestampBase = 0xfc00;
+  constexpr uint16_t kBorderPhaseMask = 0xff80;
+  constexpr uint16_t kBorderPhaseBase = 0xfd00;
   constexpr uint16_t kFrameMarkerAddress = 0xfffc;
   constexpr uint16_t kTimexControlAddress = 0xfffb;
   constexpr uint16_t kMemoryControlAddress = 0x7ffd;
@@ -173,6 +190,13 @@ void CommandParser::dispatchWrite(uint16_t address, uint8_t data) {
 
   if (address == kFrameMarkerAddress) {
     beginRasterSourceFrame(data);
+    return;
+  }
+
+  if ((address & kBorderPhaseMask) == kBorderPhaseBase) {
+    if (!queueRasterBorderWrite(data, address & kRasterPhaseMask)) {
+      applyBorderColour(data);
+    }
     return;
   }
 

@@ -702,9 +702,12 @@ volatile uint8_t spectrumAyReg = 0x00;
 static const uint8_t CDC_PACKET_SIZE = 64;
 static const size_t CDC_BUFFER_SIZE = (6912 * 4);
 static const uint8_t CDC_EXTENSION_INCREMENTAL = 0x01;
+static const uint8_t CDC_EXTENSION_DECREMENTING = 0x04;
 static const uint8_t CDC_ESCAPE = 0xB6;
 static const uint8_t CDC_RUN_END = 0xE0;
 static const uint16_t CDC_FRAME_MARKER_ADDRESS = 0xFFFC;
+static const uint16_t CDC_BORDER_PHASE_BASE = 0xFD00;
+static const uint16_t CDC_BORDER_PHASE_ADDRESS_MASK = 0xFF80;
 static const uint16_t CDC_AUDIO_BLOCK_ADDRESS = 0xFFFA;
 // Synthetic protocol address, outside all mirrored display-file ranges.
 static const uint16_t CDC_TIMEX_CONTROL_ADDRESS = 0xFFFB;
@@ -712,20 +715,34 @@ static const uint16_t CDC_ULAPLUS_SELECT_ADDRESS = 0xBF3B;
 static const uint16_t CDC_ULAPLUS_DATA_ADDRESS = 0xFF3B;
 static const uint16_t CDC_RASTER_SOURCE_LINES = 312;
 static const uint8_t CDC_RASTER_PHASE_BITS = 7;
+static const uint16_t CDC_RASTER_128_TIMING = 0x01;
+static const uint16_t CDC_RASTER_LEFT_BORDER_TSTATES = 26;
 static const uint16_t CDC_RASTER_TIMESTAMP_INVALID = UINT16_MAX;
 static const uint32_t CDC_AUDIO_SAMPLE_RATE = 44100;
 static const size_t CDC_AUDIO_BUFFER_SIZE = 256;
 static const size_t CDC_AUDIO_BLOCK_SAMPLES = CDC_PACKET_SIZE - 4;
 static_assert((CDC_AUDIO_BUFFER_SIZE & (CDC_AUDIO_BUFFER_SIZE - 1)) == 0,
     "Audio sample buffer size must be a power of two");
-static const uint32_t CDC_FRAME_DEFAULT_CYCLES = (TEENSY_CLK_FREQ / 50);
+#ifdef HDMI_CDC_ULA_128K
+static const uint16_t CDC_ULA_SOURCE_LINES = 311;
+static const uint16_t CDC_ULA_TSTATES_PER_LINE = 228;
+static const uint16_t CDC_ULA_LINE_BIAS = 1;
+static const uint16_t CDC_ULA_TIMING_FLAG = CDC_RASTER_128_TIMING;
+static const uint32_t CDC_FRAME_DEFAULT_CYCLES = (TEENSY_CLK_FREQ * 70908ULL / 3546900ULL);
+#else
+static const uint16_t CDC_ULA_SOURCE_LINES = 312;
+static const uint16_t CDC_ULA_TSTATES_PER_LINE = 224;
+static const uint16_t CDC_ULA_LINE_BIAS = 0;
+static const uint16_t CDC_ULA_TIMING_FLAG = 0;
+static const uint32_t CDC_FRAME_DEFAULT_CYCLES = (TEENSY_CLK_FREQ * 69888ULL / 3500000ULL);
+#endif
 static const uint32_t CDC_FRAME_MIN_ACK_CYCLES = (TEENSY_CLK_FREQ / 100);
 // Approximate 50 Hz timing constants for the required 720 MHz build. Keep
 // live period division and grace calculations out of the GPIO ISR.
 static const uint32_t CDC_FRAME_APPROX_PERIOD_CYCLES = CDC_FRAME_DEFAULT_CYCLES;
 static const uint32_t CDC_FRAME_APPROX_PHASE_TOLERANCE_CYCLES = (CDC_FRAME_APPROX_PERIOD_CYCLES / 8);
 static const uint32_t CDC_FRAME_APPROX_LONG_ACK_CYCLES = CDC_FRAME_APPROX_PERIOD_CYCLES * 4;
-static const uint32_t CDC_FRAME_APPROX_GRACE_CYCLES = 2 * (CDC_FRAME_APPROX_PERIOD_CYCLES / CDC_RASTER_SOURCE_LINES);
+static const uint32_t CDC_FRAME_APPROX_GRACE_CYCLES = 2 * (CDC_FRAME_APPROX_PERIOD_CYCLES / CDC_ULA_SOURCE_LINES);
 static const uint32_t CDC_FRAME_APPROX_MISSED_ACK_CYCLES = CDC_FRAME_APPROX_PERIOD_CYCLES + CDC_FRAME_APPROX_GRACE_CYCLES;
 static const uint8_t CDC_FRAME_SETTLING_COUNT = 2;
 
@@ -762,7 +779,10 @@ volatile uint32_t hdmiCdcPreviousFrameAckCycle = 0;
 volatile uint32_t hdmiCdcFrameAckCycle = 0;
 volatile bool hdmiCdcFrameAckCycleValid = false;
 volatile uint32_t hdmiCdcFramePeriodCycles = CDC_FRAME_DEFAULT_CYCLES;
-volatile uint32_t hdmiCdcFrameLineCycles = (CDC_FRAME_DEFAULT_CYCLES / CDC_RASTER_SOURCE_LINES);
+// Publish line cycles as one word; the ULA profile is fixed at compile time.
+// GPIO capture must never be masked while foreground timing is updated.
+volatile uint32_t hdmiCdcFrameLineCycles =
+    (CDC_FRAME_DEFAULT_CYCLES / CDC_ULA_SOURCE_LINES);
 volatile uint16_t hdmiCdcLastTimestamp = CDC_RASTER_TIMESTAMP_INVALID;
 volatile uint8_t hdmiCdcFrameSequence = 0;
 volatile bool hdmiCdcFrameHasDisplayWrites = false;
@@ -806,7 +826,7 @@ void mldRunCommand(uint8_t command) __attribute__((hot, optimize("O3")));
 FASTRUN void mldPulseCommand(uint32_t cycle) __attribute__((noinline, hot, optimize("O3")));
 void updateMldSlotPtr(uint8_t slot) __attribute__((hot, optimize("O3")));
 #ifdef HDMI_CDC_OUTPUT
-void hdmiCdcResolveFrameMarker(uint16_t address) __attribute__((optimize("O3")));
+void hdmiCdcResolveFrameMarker() __attribute__((optimize("O3")));
 inline bool hdmiCdcSendData(uint16_t address, uint8_t data) __attribute__((optimize("O3")));
 inline void hdmiCdcOnReadTick(uint32_t cycle) __attribute__((always_inline, hot, optimize("O3")));
 FASTRUN void hdmiCdcOnInterruptAcknowledge(const bool isAck, uint32_t cycle) __attribute__((noinline, hot, optimize("O3")));
@@ -1548,20 +1568,37 @@ inline void hdmiCdcOnReadTick(uint32_t cycle)
 }
 
 inline __attribute__((always_inline, optimize("O3"))) uint16_t hdmiCdcRasterTimestamp(
-    uint32_t cycle)
+    const bool isBorderWrite, uint32_t cycle, uint16_t* address)
 {
     if (hdmiCdcFrameSyncValid)
     {
         const uint32_t lineCycles = hdmiCdcFrameLineCycles;
         if (lineCycles != 0)
         {
-            uint32_t sourceLine =
-                (cycle - hdmiCdcFrameStartCycle) / lineCycles;
+            // A source line begins at the visible left border, 52 pixel times
+            // before the ULA's display fetch. Keep all writes on this same grid
+            // so a border wrapping into the next line cannot move RAM backwards.
+            const uint32_t lineOffset =
+                lineCycles * CDC_RASTER_LEFT_BORDER_TSTATES / CDC_ULA_TSTATES_PER_LINE;
+            const uint32_t elapsed = cycle - hdmiCdcFrameStartCycle + lineOffset;
+            uint32_t sourceLine = elapsed / lineCycles;
+            if (isBorderWrite)
+            {
+                // Carry horizontal border timing in the write itself so normal
+                // writes can continue sharing one timestamp per source line.
+                const uint32_t remainder = elapsed - sourceLine * lineCycles;
+                const uint8_t borderPhase = (remainder << CDC_RASTER_PHASE_BITS) / lineCycles;
+                *address = (CDC_BORDER_PHASE_BASE | borderPhase);
+            }
+            // Keep display line zero at protocol line 64 for both PAL models.
+            // The 128K ULA starts it one physical line earlier than the 48K.
+            sourceLine += CDC_ULA_LINE_BIAS;
             if (sourceLine >= CDC_RASTER_SOURCE_LINES)
             {
                 sourceLine = CDC_RASTER_SOURCE_LINES - 1;
             }
-            return (uint16_t)(sourceLine << CDC_RASTER_PHASE_BITS);
+            return (uint16_t)((sourceLine << CDC_RASTER_PHASE_BITS) |
+                CDC_ULA_TIMING_FLAG);
         }
     }
     return 0;
@@ -1576,7 +1613,8 @@ inline __attribute__((optimize("O3"))) bool hdmiCdcSendTimedData(uint16_t addres
         {
             return hdmiCdcSendData(address, data);
         } else {
-            const uint16_t timestamp = hdmiCdcRasterTimestamp(cycle);
+            const uint16_t timestamp = hdmiCdcRasterTimestamp(
+                (address == 0xFFFE), cycle, &address);
             const bool timestampChanged =
                 (timestamp != hdmiCdcLastTimestamp);
             const size_t required = timestampChanged ? 6 : 3;
@@ -1631,10 +1669,9 @@ void hdmiCdcResolveFrameMarker()
             const int32_t error = (int32_t)(measuredPeriod - period);
             period = (uint32_t)((int32_t)period + (error / 8));
 
-            // Publish the derived line length first. A GPIO ISR can therefore
-            // see either the old pair or the new line length with the old
-            // period, but never a new period paired with the old line length.
-            hdmiCdcFrameLineCycles = period / CDC_RASTER_SOURCE_LINES;
+            // Publish the measured line period to the GPIO capture interrupt
+            // with one aligned word store, keeping bus capture enabled.
+            hdmiCdcFrameLineCycles = period / CDC_ULA_SOURCE_LINES;
             hdmiCdcFramePeriodCycles = period;
         }
         hdmiCdcAppliedPeriodGeneration = generation;
@@ -1699,6 +1736,7 @@ FASTRUN void hdmiCdcOnTick()
                 uint8_t extension = 0x00;
 
                 bool isRun = false;
+                int16_t addressStep = 1;
                 uint8_t nextCommand[3];
                 uint16_t nextAddress = 0;
                 uint8_t nextData = 0;
@@ -1710,11 +1748,22 @@ FASTRUN void hdmiCdcOnTick()
                     nextAddress |= (uint16_t)nextCommand[1] << 8;
                     nextData = nextCommand[2];
                     nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
-                    isRun = (nextAddress == (uint16_t)(address + 1)) &&
+                    if (nextAddress == (uint16_t)(address - 1))
+                    {
+                        addressStep = -1;
+                    }
+                    isRun = (nextAddress < 0xFF00) &&
+                        (nextAddress == (uint16_t)(address + addressStep)) &&
                         ((outputSize + 4 + nextDataSize + 2) <= CDC_PACKET_SIZE);
                     if (isRun)
                     {
                         extension |= CDC_EXTENSION_INCREMENTAL;
+                        if (addressStep < 0)
+                        {
+                            // Stack-based screen fills arrive in descending
+                            // address order. Preserve that order on the wire.
+                            extension |= CDC_EXTENSION_DECREMENTING;
+                        }
                     }
                 }
 
@@ -1727,14 +1776,52 @@ FASTRUN void hdmiCdcOnTick()
                 {
                     do
                     {
-                        hdmiCdcBuffer.discardFixedBlock<3>();
-                        hdmiCdcOutputPacket[outputSize++] = nextData;
-                        if (nextData == CDC_ESCAPE)
+                        // Collapse repeated values within this address run.
+                        // The count includes the last byte already emitted;
+                        // only use a marker when it saves packet space.
+                        uint8_t repeatCount = 1;
+                        uint16_t repeatAddress = address;
+                        if ((nextData == data) &&
+                            ((outputSize + 4) <= CDC_PACKET_SIZE))
+                        {
+                            size_t offset = 0;
+                            while ((repeatCount < 0x7F) &&
+                                ((offset + 3) <= remainingBytes))
+                            {
+                                uint16_t candidate = hdmiCdcBuffer.peekRaw(offset);
+                                candidate |= (uint16_t)hdmiCdcBuffer.peekRaw(offset + 1) << 8;
+                                if ((candidate >= 0xFF00) ||
+                                    (candidate != (uint16_t)(repeatAddress + addressStep)) ||
+                                    (hdmiCdcBuffer.peekRaw(offset + 2) != data))
+                                {
+                                    break;
+                                }
+                                repeatAddress = candidate;
+                                ++repeatCount;
+                                offset += 3;
+                            }
+                        }
+                        if (((repeatCount - 1) * nextDataSize) > 2)
                         {
                             hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
+                            hdmiCdcOutputPacket[outputSize++] = repeatCount;
+                            for (uint8_t copy = 1; copy < repeatCount; ++copy)
+                            {
+                                hdmiCdcBuffer.discardFixedBlock<3>();
+                            }
+                            address = repeatAddress;
+                            remainingBytes -= (repeatCount - 1) * 3;
+                        } else {
+                            hdmiCdcBuffer.discardFixedBlock<3>();
+                            hdmiCdcOutputPacket[outputSize++] = nextData;
+                            if (nextData == CDC_ESCAPE)
+                            {
+                                hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
+                            }
+                            address = nextAddress;
+                            data = nextData;
+                            remainingBytes -= 3;
                         }
-                        address = nextAddress;
-                        remainingBytes -= 3;
                         if (remainingBytes < 3)
                         {
                             break;
@@ -1746,7 +1833,7 @@ FASTRUN void hdmiCdcOnTick()
                         nextData = nextCommand[2];
                         nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
                     } while ((nextAddress < 0xFF00) &&
-                        (nextAddress == (uint16_t)(address + 1)) &&
+                        (nextAddress == (uint16_t)(address + addressStep)) &&
                         ((outputSize + nextDataSize + 2) <= CDC_PACKET_SIZE));
                     hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
                     hdmiCdcOutputPacket[outputSize++] = CDC_RUN_END;
@@ -2958,8 +3045,7 @@ void handleStateReset()
     hdmiCdcFrameSyncValid = false;
     hdmiCdcLastTimestamp = CDC_RASTER_TIMESTAMP_INVALID;
     hdmiCdcFramePeriodCycles = CDC_FRAME_DEFAULT_CYCLES;
-    hdmiCdcFrameLineCycles =
-        CDC_FRAME_DEFAULT_CYCLES / CDC_RASTER_SOURCE_LINES;
+    hdmiCdcFrameLineCycles = CDC_FRAME_DEFAULT_CYCLES / CDC_ULA_SOURCE_LINES;
     hdmiCdcFrameHasDisplayWrites = false;
     hdmiCdcSettlingFrameCount = 0;
 #endif
@@ -4436,6 +4522,14 @@ FASTRUN void isrFastGpios()
         (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & RD_PIN_BITMASK) != 0))
     {
         finishReadData();
+    }
+
+    // Release a write that ended during capture so the next WR low pulse can
+    // start a new write even if its edges coalesce before the next IRQ entry.
+    if (busWrActive &&
+        (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & WR_PIN_BITMASK) != 0))
+    {
+        busWrActive = false;
     }
 
     asm volatile ("dsb":::"memory");

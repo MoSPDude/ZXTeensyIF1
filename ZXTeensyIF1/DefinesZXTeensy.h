@@ -2,13 +2,15 @@
 #ifndef DEFINES_ZX_TEENSY_H
 #define DEFINES_ZX_TEENSY_H
 
-#define ZXTEENSY_VERSION "20261130"
+#define ZXTEENSY_VERSION "20261202"
 
 #define ENABLE_BUILTIN_ROM_IF1
 #define ENABLE_BUILTIN_ROM_MF128
 //define ENABLE_BUILTIN_USB
 
 #define HDMI_CDC_OUTPUT
+// Select the hardware ULA timing; comment out for a 48K ULA.
+#define HDMI_CDC_ULA_128K
 
 //define DEBUG_OUTPUT
 //define ENABLE_JOYSTICK_DEBUG

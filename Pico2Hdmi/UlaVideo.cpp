@@ -90,6 +90,67 @@ inline __attribute__((always_inline)) void highResolutionColours(
   }
 }
 
+inline __attribute__((always_inline)) void fillBorderSpan(
+    uint32_t *pixels, size_t begin, size_t end, uint32_t colour,
+    bool displayLine) {
+  if (!displayLine) {
+    for (size_t x = begin; x < end; ++x) {
+      pixels[x] = colour;
+    }
+    return;
+  }
+
+  // The active renderer fills the middle 256 words in every video mode.
+  // Avoid painting that area twice on every physical HDMI scanline.
+  const size_t leftEnd = end < kBorderLeft ? end : kBorderLeft;
+  for (size_t x = begin; x < leftEnd; ++x) {
+    pixels[x] = colour;
+  }
+  constexpr size_t kRightBorder = kBorderLeft + kSpectrumWidth;
+  const size_t rightBegin = begin > kRightBorder ? begin : kRightBorder;
+  for (size_t x = rightBegin; x < end; ++x) {
+    pixels[x] = colour;
+  }
+}
+
+void __not_in_flash_func(renderBorderLine)(uint32_t *pixels, size_t y,
+                                            uint16_t fallbackColour,
+                                            bool ulaPlusEnabled,
+                                            bool highResolution,
+                                            size_t field) {
+  const bool displayLine = y >= kBorderTop &&
+                           y < kBorderTop + kSpectrumHeight;
+  const RasterBorderLine *line = rasterBorderLine(y, field);
+  if (highResolution || !line || line->count == 0) {
+    fillBorderSpan(pixels, 0, kVideoWidth, duplicatePixel(fallbackColour),
+                   displayLine);
+    return;
+  }
+
+  // Phase zero is the visible left edge. The remaining pixel times after
+  // the 360-pixel viewport are horizontal blanking, not a centred crop.
+  size_t begin = 0;
+  uint8_t colour = line->initialColour;
+  for (size_t change = 0; change < line->count; ++change) {
+    const RasterBorderChange &event = line->changes[change];
+    const int position = static_cast<int>(
+        (event.phase * line->linePixels + kRasterPhaseMask) /
+        kRasterPhaseCount);
+    const size_t end = position < 0 ? 0 :
+        (position > static_cast<int>(kVideoWidth) ? kVideoWidth : position);
+    const uint16_t rgb = ulaPlusEnabled
+        ? machineState.ulaPlus.paletteRgb565[8 + (colour & 0x07)]
+        : kNormalColours[colour & 0x07];
+    fillBorderSpan(pixels, begin, end, duplicatePixel(rgb), displayLine);
+    begin = end;
+    colour = event.colour;
+  }
+  const uint16_t rgb = ulaPlusEnabled
+      ? machineState.ulaPlus.paletteRgb565[8 + (colour & 0x07)]
+      : kNormalColours[colour & 0x07];
+  fillBorderSpan(pixels, begin, kVideoWidth, duplicatePixel(rgb), displayLine);
+}
+
 }  // namespace
 
 void __not_in_flash_func(renderUlaScanline)(uint32_t *pixels, size_t y,
@@ -112,19 +173,10 @@ void __not_in_flash_func(renderUlaScanline)(uint32_t *pixels, size_t y,
                     ? machineState.ulaPlus.paletteRgb565[8 + borderColour]
                     : kNormalColours[borderColour];
   }
-  const uint32_t border = duplicatePixel(borderRgb);
+  renderBorderLine(pixels, y, borderRgb, ulaPlusEnabled, timexMode == 0x06,
+                    field);
   if (y < kBorderTop || y >= kBorderTop + kSpectrumHeight) {
-    for (size_t x = 0; x < kVideoWidth; ++x) {
-      pixels[x] = border;
-    }
     return;
-  }
-
-  // The active renderer fills the middle 256 words in every video mode.
-  // Avoid painting that area twice on every physical HDMI scanline.
-  for (size_t x = 0; x < kBorderLeft; ++x) {
-    pixels[x] = border;
-    pixels[kBorderLeft + kSpectrumWidth + x] = border;
   }
 
   const size_t screenY = y - kBorderTop;

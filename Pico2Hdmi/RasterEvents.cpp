@@ -11,7 +11,7 @@ namespace zx {
 namespace {
 
 constexpr size_t kRasterBufferCount = 4;
-constexpr size_t kRasterEventsPerFrame = 4096;
+constexpr size_t kRasterEventsPerFrame = 6144;
 constexpr size_t kOutputLockAttempts = 64;
 constexpr uint32_t kRasterRecoveryQuietUs = 100000;
 constexpr int8_t kNoBuffer = -1;
@@ -54,6 +54,7 @@ struct RasterFrameBuffer {
   RasterVideoState endState;
   size_t count;
   size_t firstVisibleEvent;
+  uint16_t linePixels;
   uint32_t ordinal;
   uint8_t sequence;
   BufferState state;
@@ -61,6 +62,8 @@ struct RasterFrameBuffer {
 
 struct RasterPlayback {
   RasterVideoState videoState;
+  RasterBorderLine borderLine;
+  size_t borderOutputLine;
   int8_t buffer;
   size_t event;
 };
@@ -73,6 +76,7 @@ critical_section_t frameBufferLock;
 int8_t collectingBuffer = 0;
 RasterPlayback playingFields[kRasterOutputFieldCount];
 uint16_t currentTimestamp = 0;
+uint16_t sourceLinePixels = 448;
 size_t nextDisplayLine = 0;
 uint32_t nextFrameOrdinal = 0;
 volatile bool sourceTimingActive = false;
@@ -152,6 +156,9 @@ size_t __not_in_flash_func(timestampSourceLine)(uint16_t timestamp) {
 }
 
 size_t __not_in_flash_func(eventSourceLine)(const RasterEvent &event) {
+  if (event.type == EventType::kBorder) {
+    return event.timestamp >> kRasterPhaseBits;
+  }
   return timestampSourceLine(event.timestamp);
 }
 
@@ -300,7 +307,8 @@ bool sameEventTarget(const RasterEvent &left, EventType rightType,
          (left.selectedRegister == rightSelectedRegister);
 }
 
-bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data) {
+bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data,
+                      uint8_t phase = 0) {
   noteSourceActivity();
   switch (type) {
     case EventType::kUlaPlus:
@@ -323,6 +331,10 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data) {
     return false;
   }
 
+  const uint16_t timestamp = type == EventType::kBorder
+      ? (currentTimestamp & ~kRasterPhaseMask) | (phase & kRasterPhaseMask)
+      : currentTimestamp;
+
   critical_section_enter_blocking(&frameBufferLock);
   if (collectingBuffer == kNoBuffer) {
     recoveryPending = true;
@@ -336,10 +348,12 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data) {
   for (size_t i = collecting.count; i != 0; --i) {
     const size_t existingIndex = i - 1;
     const RasterEvent &existing = collecting.events[existingIndex];
-    if (existing.timestamp != currentTimestamp) {
+    if ((existing.timestamp >> kRasterPhaseBits) !=
+        (timestamp >> kRasterPhaseBits)) {
       break;
     }
-    if (!sameEventTarget(existing, type, selectedRegister)) {
+    if (existing.timestamp != timestamp ||
+        !sameEventTarget(existing, type, selectedRegister)) {
       continue;
     }
 
@@ -363,12 +377,12 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data) {
   }
 
   RasterEvent &event = collecting.events[collecting.count++];
-  event.timestamp = currentTimestamp;
+  event.timestamp = timestamp;
   event.type = type;
   event.selectedRegister = selectedRegister;
   event.data = data;
   rasterEventCounters.queuedEvents = rasterEventCounters.queuedEvents + 1;
-  if (eventSourceLine(event) <= kRasterFirstRenderedLine) {
+  if (eventSourceLine(event) < kRasterFirstRenderedLine) {
     // Top-cropped writes only establish the state for the first visible line.
     // Capture that state on core 0 so core 1 never has to replay the cropped
     // prefix in its HSTX DMA interrupt.
@@ -395,6 +409,7 @@ void __not_in_flash_func(restartPlayingFields)() {
   }
   for (size_t field = 0; field < kRasterOutputFieldCount; ++field) {
     RasterPlayback &playing = playingFields[field];
+    playing.borderOutputLine = kVideoHeight;
     if (playing.buffer == kNoBuffer) {
       continue;
     }
@@ -412,6 +427,7 @@ void initializeRasterEvents() {
   critical_section_init(&frameBufferLock);
   for (size_t i = 0; i < kRasterBufferCount; ++i) {
     frameBuffers[i].count = 0;
+    frameBuffers[i].linePixels = 448;
     frameBuffers[i].ordinal = 0;
     frameBuffers[i].sequence = 0;
     frameBuffers[i].state = BufferState::kFree;
@@ -421,8 +437,10 @@ void initializeRasterEvents() {
   for (size_t field = 0; field < kRasterOutputFieldCount; ++field) {
     playingFields[field].buffer = kNoBuffer;
     playingFields[field].event = 0;
+    playingFields[field].borderOutputLine = kVideoHeight;
   }
   currentTimestamp = 0;
+  sourceLinePixels = 448;
   nextDisplayLine = 0;
   nextFrameOrdinal = 0;
   sourceTimingActive = false;
@@ -451,6 +469,7 @@ void resetRasterEvents() {
   recoveryPending = false;
   noteSourceActivity();
   currentTimestamp = 0;
+  sourceLinePixels = 448;
   nextDisplayLine = 0;
   for (size_t i = 0; i < kUlaPlusPaletteSize; ++i) {
     sourcePalette[i] = 0;
@@ -502,6 +521,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
       collecting.count = 0;
       collecting.firstVisibleEvent = 0;
       collecting.sequence = sequence;
+      collecting.linePixels = sourceLinePixels;
       captureSourceState(collecting.visibleStartState);
       collecting.state = BufferState::kCollecting;
     }
@@ -539,6 +559,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
     collecting.count = 0;
     collecting.firstVisibleEvent = 0;
     collecting.sequence = sequence;
+    collecting.linePixels = sourceLinePixels;
     captureSourceState(collecting.visibleStartState);
     collecting.state = BufferState::kCollecting;
   }
@@ -547,6 +568,11 @@ void beginRasterSourceFrame(uint8_t sequence) {
 
 void setRasterTimestamp(uint16_t timestamp) {
   noteSourceActivity();
+  sourceLinePixels = (timestamp & kRaster128TimingFlag) != 0 ? 456 : 448;
+  timestamp &= ~kRaster128TimingFlag;
+  if (collectingBuffer != kNoBuffer) {
+    frameBuffers[collectingBuffer].linePixels = sourceLinePixels;
+  }
   if (sourceTimingActive) {
     // All writes in the preceding timestamp bucket have now arrived. Fetch
     // its scanline before applying writes belonging to the new bucket.
@@ -611,6 +637,7 @@ void serviceRasterRecovery(uint32_t nowUs) {
   recovered.endState = recovered.visibleStartState;
   recovered.count = 0;
   recovered.firstVisibleEvent = 0;
+  recovered.linePixels = sourceLinePixels;
   recovered.sequence = static_cast<uint8_t>(
       sourceSequence + kRasterOutputFieldCount - recoveryFramesRemaining);
 
@@ -628,6 +655,7 @@ void serviceRasterRecovery(uint32_t nowUs) {
     collecting.count = 0;
     collecting.firstVisibleEvent = 0;
     collecting.visibleStartState = recovered.visibleStartState;
+    collecting.linePixels = sourceLinePixels;
     nextDisplayLine = 0;
     currentTimestamp = 0;
   }
@@ -645,8 +673,8 @@ bool queueRasterTimexWrite(uint8_t data) {
   return queueRasterEvent(EventType::kTimex, 0, data);
 }
 
-bool queueRasterBorderWrite(uint8_t data) {
-  return queueRasterEvent(EventType::kBorder, 0, data);
+bool queueRasterBorderWrite(uint8_t data, uint8_t phase) {
+  return queueRasterEvent(EventType::kBorder, 0, data, phase);
 }
 
 bool queueRasterMemoryControlWrite(uint8_t data) {
@@ -724,6 +752,7 @@ bool __not_in_flash_func(applyRasterEventsForOutputLine)(size_t outputLine,
   if (field >= kRasterOutputFieldCount) {
     return false;
   }
+  playingFields[field].borderOutputLine = kVideoHeight;
   stopPlayingAfterReset(field);
   // RAM testing and ESXDOS startup can run before the first IRQ/frame marker.
   // Keep rendering live RAM until a completed frame is handed off at an HDMI
@@ -743,10 +772,33 @@ bool __not_in_flash_func(applyRasterEventsForOutputLine)(size_t outputLine,
   const size_t sourceLine = kRasterFirstRenderedLine + outputLine;
   bool stateChanged = false;
   while (playing.event < frame.count &&
-         eventSourceLine(frame.events[playing.event]) <= sourceLine) {
+         eventSourceLine(frame.events[playing.event]) < sourceLine) {
     applyEvent(frame.events[playing.event++]);
     stateChanged = true;
   }
+  RasterBorderLine &borderLine = playing.borderLine;
+  borderLine.linePixels = frame.linePixels;
+  borderLine.initialColour = machineState.ula.borderColour;
+  borderLine.count = 0;
+  while (playing.event < frame.count &&
+         eventSourceLine(frame.events[playing.event]) <= sourceLine) {
+    const RasterEvent &event = frame.events[playing.event++];
+    if (event.type == EventType::kBorder) {
+      const uint8_t phase = event.timestamp & kRasterPhaseMask;
+      // Keep spans ordered even when a legacy phase-zero restore follows a
+      // timed border write in the same line.
+      size_t index = borderLine.count;
+      while (index != 0 && borderLine.changes[index - 1].phase > phase) {
+        borderLine.changes[index] = borderLine.changes[index - 1];
+        --index;
+      }
+      borderLine.changes[index] = {phase, event.data};
+      ++borderLine.count;
+    }
+    applyEvent(event);
+    stateChanged = true;
+  }
+  playing.borderOutputLine = outputLine;
   if (stateChanged) {
     capturePlaybackState(playing.videoState);
   }
@@ -785,6 +837,17 @@ const RasterDisplayLine *__not_in_flash_func(rasterDisplayLine)(size_t y,
   if (field < kRasterOutputFieldCount &&
       playingFields[field].buffer != kNoBuffer) {
     return &frameBuffers[playingFields[field].buffer].displayLines[y];
+  }
+  return nullptr;
+}
+
+const RasterBorderLine *__not_in_flash_func(rasterBorderLine)(size_t y,
+                                                               size_t field) {
+  if (sourceTimingActive && playingResetGeneration == resetGeneration &&
+      field < kRasterOutputFieldCount &&
+      playingFields[field].buffer != kNoBuffer &&
+      playingFields[field].borderOutputLine == y) {
+    return &playingFields[field].borderLine;
   }
   return nullptr;
 }

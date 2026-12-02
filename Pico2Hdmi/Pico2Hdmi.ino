@@ -196,6 +196,9 @@ void serviceUsbCommands() {
         (usbStagingTail + kUsbPacketSize) & (kUsbStagingBufferSize - 1);
     usbStagingCount -= kUsbPacketSize;
     ++packets;
+    // Keep audio queued when one compressed packet expands into thousands
+    // of screen writes before the next USB service pass.
+    serviceAudio();
   }
 }
 

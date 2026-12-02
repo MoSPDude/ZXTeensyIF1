@@ -5,8 +5,9 @@ Output. It receives ZX Spectrum ULA, ULAplus, Timex-video, and AY writes from th
 ZXTeensyIF1 over USB CDC and produces 720x576p50 HDMI video with 44.1 kHz
 stereo audio.
 
-It supports many effects (such as Gigascreen) but does not implement sub-scanline
-positioning - so "in border effects" with sub-scanline precision are not emulated.
+It supports effects such as Gigascreen and horizontal border changes with 128
+positions per source scanline. Screen, palette, mode and paging writes retain
+scanline precision.
 
 ## Upstream
 
@@ -101,6 +102,7 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xBF3B` | 1 | ULAplus register select |
 | `0xBFFD` | 1 | AY data for the selected register |
 | `0xFC00`-`0xFCFF` | 1 | Raster timestamp metadata; address low byte is timestamp bits 7-0 and data is bits 15-8 |
+| `0xFD00`-`0xFD7F` | 1 | Timed border change; address bits 6-0 give horizontal phase 0-127, data bits 2-0 give colour |
 | `0xFF3B` | 1 | ULAplus data |
 | `0xFFFA` | 1-60 | Beeper PCM block; data is the following raw sample count, flags must be zero |
 | `0xFFFB` | 1 | Timex video-control port `FF` |
@@ -118,7 +120,7 @@ The status/extension bits are:
 | ---: | --- |
 | 0 | Start an incremental-address run |
 | 1 | Legacy EAR/MIC level sample in bits 3-4; new senders use PCM blocks |
-| 2 | Reserved; currently ignored |
+| 2 | Decrement addresses in a bit-0 run; clear to increment |
 | 3 | MIC level for the beeper sample; matches ULA-port bit 3 |
 | 4 | EAR level for the beeper sample; matches ULA-port bit 4 |
 | 5-7 | Reserved; currently ignored |
@@ -126,10 +128,25 @@ The status/extension bits are:
 With bit 0 clear, the message is complete. For example, `10 00 AA 00` writes
 `0xAA` to encoded address `0x0010`.
 
-With bit 0 set, bytes following the message write to successive addresses. The
-sequence `B6 E0` ends the run. A data byte of `B6` is escaped as `B6 B6`.
+With bit 0 set, bytes following the message write to successive addresses. Bit 2
+selects descending addresses, preserving the write order of stack-based screen
+fills without sending a header for every byte. The sequence `B6 E0` ends the run.
+A data byte of `B6` is escaped as `B6 B6`.
 For example, `10 00 AA 01 FF B6 B6 CC B6 E0` writes `AA FF B6 CC` to addresses
 `0x0010` through `0x0013`. Runs always terminate within their 64-byte packet.
+For example, `13 00 AA 05 FF B6 B6 CC B6 E0` writes the same values to
+`0x0013`, `0x0012`, `0x0011`, and `0x0010`. Update both Teensy and Pico firmware
+to use descending runs; older Pico firmware only understands ascending runs.
+
+Inside either direction of run, `B6 N` with `N <= 7F` (hex) repeats the last
+data value for `N` copies in total, including the copy already written.
+For example, `10 00 AA 01 FF B6 08 CC B6 E0` writes `AA`, eight `FF` bytes,
+then `CC` to addresses `0010` through `0019`. Counts zero and one add no writes.
+`B6 B6` still writes a literal `B6`; that literal can itself be repeated.
+Long repetitions use several markers, each adding at most 126 more copies.
+The sender emits repetition markers only when they save space, and never
+extends a run past its packet boundary. Update both firmwares to enable this
+encoding; older Pico firmware rejects the new repetition markers.
 
 ### Packet protocol
 
@@ -167,14 +184,27 @@ diagnostics or discarding bytes after that message.
 The Teensy follows it with `FE FF <border> 00` in the same packet to restore
 the current border colour, then the `FF FF 00 00` packet terminator.
 
-The 16-bit raster timestamp uses bits 15-7 for a source scanline and bits 6-0
-for a reserved position within that line. A timestamp is stateful and applies
+The 16-bit raster timestamp uses bits 15-7 for a logical source scanline and
+bit 0 for the PAL timing profile (0 = 48K, 1 = 128K); bits 6-1 are reserved.
+A timestamp is stateful and applies
 to following screen-memory, ULAplus data, Timex control, ULA border, or 128K
 memory-control writes until another timestamp or frame marker arrives. All
 writes in one source scanline share a timestamp. A new timestamp ends any
 incremental screen-write run. For example, a timestamp value of
-`0x3200` means source line 100, phase zero, and is encoded as the message
-`00 FC 32 00`.
+`0x3200` means logical line 100 with 48K timing, encoded as `00 FC 32 00`;
+`0x3201` selects the same logical line with 128K timing (`01 FC 32 00`).
+
+Timed border writes carry their own phase without changing that shared timestamp:
+`address = 0xFD00 | phase`, `data = colour & 7`. For example,
+`40 FD 02 00` sets red at phase 64 of the current source line. Phase zero starts
+the visible left border; 64 is halfway through the complete line, including
+horizontal blanking. The 360-pixel viewport comes first, followed by blanking.
+The sender continues to send timestamp metadata only when the source line
+changes. Normal writes and border changes therefore use the same command sizes
+and timestamp frequency as before. Consecutive phase addresses can form
+incremental runs using the normal bit-0 extension flag.
+The legacy `0xFFFE` command remains a phase-zero border write for startup/reset.
+Both firmwares must be updated to use the new timed commands.
 
 ULAplus implements the official 64-entry `GGGRRRBB` palette. While mode bit 0
 is set, attribute bits 7-6 choose one of four 16-colour CLUTs, FLASH animation
@@ -235,11 +265,21 @@ Screen-memory, ULAplus palette/mode, Timex control, ULA border, and 128K
 memory-control writes use source-frame raster timestamps. The Teensy records
 timing when capturing each bus write, detects the Z80 maskable-
 interrupt acknowledge cycle (`M1` and `IORQ` active), divides the measured
-frame into 312 source lines, and sends a frame marker plus a timestamp whenever
-the source scanline changes. Consecutive screen addresses still form incremental
-runs within each timestamp bucket.
+frame into 312 physical lines for a 48K or 311 for a 128K. Define
+`HDMI_CDC_ULA_128K` in `ZXTeensyIF1/DefinesZXTeensy.h` for the 128K ULA;
+comment it out for a 48K ULA. The current build selects 128K timing. Frame-period
+measurements track clock drift within that fixed profile. A timestamp bit
+carries the selected profile without
+extra commands. The sender sends a frame marker plus a timestamp whenever the
+source scanline changes. Consecutive screen addresses still form incremental
+runs within each timestamp bucket. A 128K's physical lines have a one-line bias
+in the protocol, keeping display line zero at logical line 64 on both models.
+Line boundaries start 26 T-states before the display fetch, at the visible left
+edge, so late left-border writes belong to the following display row.
+The Teensy publishes measured line length in one aligned 32-bit word,
+keeping the GPIO bus-capture interrupt enabled throughout timing updates.
 
-The Pico buffers up to 4096 video-control events plus 192 reconstructed display
+The Pico buffers up to 6144 video-control events plus 192 reconstructed display
 lines in each of four source-frame buffers. Two buffers retain the even and odd
 output fields while the remaining buffers collect and hand off incoming source
 frames. Each display line holds both Timex files' bitmap and attribute bytes
@@ -248,14 +288,20 @@ RAM image directly and consume no event slots, so full-screen redraws cannot
 exhaust the control-event buffer. The source RAM image persists between frames,
 including while a frame is dropped.
 Repeated writes to the same video-state target at one timestamp are coalesced
-to their final value. State changes in the cropped lines before and after the
+to their final value; border changes coalesce only at the same horizontal phase.
+State changes in the cropped lines before and after the
 visible area are captured as bounded state snapshots instead of being replayed
 as an unbounded event burst inside the HSTX DMA interrupt.
 
 Source lines 16-303 map to the 288 logical HDMI lines; writes in the cropped lines
-are applied before or after the visible area. The seven low timestamp bits reserve
-sub-line precision, but this version deliberately rounds events to scanline
-boundaries. All writes in a line are applied before capturing that line when
+are applied before or after the visible area. Shared timestamps retain scanline
+precision. Border commands supply their own seven-bit phase, and each output
+field renders that line's ordered colour spans without changing display pixels.
+The complete line contains 448 pixel times on a 48K or 456 on a 128K, giving
+3.5 or 3.5625 source pixels per phase. Each buffered field retains its own timing
+profile. Fine placement still depends on interrupt-acknowledge latency and phase
+quantization. Timex hi-res retains its fixed
+paper-colour border. All screen writes in a line are applied before capturing that line when
 the next timestamp arrives; the next frame marker completes any remaining
 lines. Writes racing the ULA within one scanline are therefore approximate.
 Each buffered frame also carries its starting palette, Timex mode, border

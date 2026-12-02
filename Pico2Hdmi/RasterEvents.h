@@ -12,6 +12,22 @@ constexpr uint16_t kRasterPhaseMask = (1u << kRasterPhaseBits) - 1;
 constexpr size_t kRasterSourceLineCount = 312;
 constexpr size_t kRasterFirstRenderedLine = 16;
 constexpr size_t kRasterOutputFieldCount = 2;
+constexpr size_t kRasterPhaseCount = 1u << kRasterPhaseBits;
+constexpr uint16_t kRaster128TimingFlag = 0x01;
+
+struct RasterBorderChange {
+  uint8_t phase;
+  uint8_t colour;
+};
+
+// Horizontal changes belong only to the border; other video state keeps its
+// existing scanline timing. Each field prepares its own line before rendering.
+struct RasterBorderLine {
+  RasterBorderChange changes[kRasterPhaseCount];
+  size_t count;
+  uint16_t linePixels;
+  uint8_t initialColour;
+};
 
 struct RasterEventCounters {
   uint32_t frameMarkers;
@@ -55,7 +71,7 @@ void serviceRasterRecovery(uint32_t nowUs);
 bool queueRasterDisplayWrite(uint16_t address, uint8_t data);
 bool queueRasterUlaPlusWrite(uint8_t selectedRegister, uint8_t data);
 bool queueRasterTimexWrite(uint8_t data);
-bool queueRasterBorderWrite(uint8_t data);
+bool queueRasterBorderWrite(uint8_t data, uint8_t phase = 0);
 bool queueRasterMemoryControlWrite(uint8_t data);
 
 // Core-1 HSTX input. Retain one completed source frame for each output field,
@@ -72,5 +88,6 @@ void finishRasterOutputLine(size_t outputLine, size_t field = 0);
 // Untimed startup/reset returns null to select live RAM, even while an older
 // playing buffer is waiting to be released at the next output-frame boundary.
 const RasterDisplayLine *rasterDisplayLine(size_t y, size_t field = 0);
+const RasterBorderLine *rasterBorderLine(size_t y, size_t field = 0);
 
 }  // namespace zx
