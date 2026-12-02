@@ -721,6 +721,19 @@ static const uint16_t CDC_RASTER_TIMESTAMP_INVALID = UINT16_MAX;
 static const uint32_t CDC_AUDIO_SAMPLE_RATE = 44100;
 static const size_t CDC_AUDIO_BUFFER_SIZE = 256;
 static const size_t CDC_AUDIO_BLOCK_SAMPLES = CDC_PACKET_SIZE - 4;
+// Read captured addresses directly while retaining the byte ring's aliasing
+// and unaligned layout. Producers still publish complete three-byte records.
+struct __attribute__((packed, may_alias)) HdmiCdcCommand {
+    uint16_t address;
+    uint8_t data;
+
+    // Combine all three bytes for one address-and-data comparison.
+    inline __attribute__((always_inline)) uint32_t value() const volatile
+    {
+        return address | (uint32_t)data << 16;
+    }
+};
+static_assert(sizeof(HdmiCdcCommand) == 3, "CDC capture records are three bytes");
 static_assert((CDC_AUDIO_BUFFER_SIZE & (CDC_AUDIO_BUFFER_SIZE - 1)) == 0,
     "Audio sample buffer size must be a power of two");
 #ifdef HDMI_CDC_ULA_128K
@@ -748,13 +761,15 @@ static const uint8_t CDC_FRAME_SETTLING_COUNT = 2;
 
 USBSerial hdmiCdc(usbHost);
 DMAMEM RingBuffer<CDC_BUFFER_SIZE> hdmiCdcBuffer;
-uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] = {};
+// Align packet storage for word-sized header and PCM copies.
+alignas(4) uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] = {};
 volatile uint8_t hdmiCdcUlaBeeper = 0;
 volatile uint8_t hdmiCdcUlaBorder = 0;
 volatile uint32_t hdmiCdcBeeperLastCycle = 0;
 volatile uint32_t hdmiCdcBeeperEarHighCycles = 0;
 volatile uint32_t hdmiCdcBeeperMicHighCycles = 0;
-DMAMEM uint8_t hdmiCdcAudioBuffer[CDC_AUDIO_BUFFER_SIZE];
+// Keep normal PCM reads aligned so wrapped blocks can also use word copies.
+alignas(4) DMAMEM uint8_t hdmiCdcAudioBuffer[CDC_AUDIO_BUFFER_SIZE];
 uint16_t hdmiCdcAudioRead = 0;
 uint16_t hdmiCdcAudioWrite = 0;
 uint16_t hdmiCdcAudioCount = 0;
@@ -1678,11 +1693,294 @@ void hdmiCdcResolveFrameMarker()
     }
 }
 
+// Count equal data at consecutive addresses without consuming the ring.
+// The result includes the preceding copy already emitted into the packet.
+// Keep the repeat scanner separate so its tight loop does not spill the
+// packet encoder's live state on every captured byte.
+FASTRUN __attribute__((noinline, hot, optimize("O3"))) size_t hdmiCdcCountRepeats(
+    const volatile uint8_t* input, uint32_t value, int32_t addressStep, size_t remainingBytes)
+{
+    // NOTE: input/value identify the first queued match, already checked by
+    // the caller; remainingBytes includes it and excludes the emitted copy.
+    const size_t address = value & 0xFFFF;
+    const volatile uint8_t* const bufferStart = hdmiCdcBuffer.getBufferPointer();
+    const volatile uint8_t* const bufferEnd = bufferStart + CDC_BUFFER_SIZE;
+    // Reject short repeats before calculating the limits of a longer scan.
+    #pragma GCC unroll 2
+    for (size_t copies = 1; copies < 3; ++copies)
+    {
+        if (remainingBytes < (copies + 1) * 3)
+        {
+            return copies + 1;
+        }
+        value += addressStep;
+        if ((value & 0xFFFF) >= 0xFF00)
+        {
+            return copies + 1;
+        }
+        input += 3;
+        if (input == bufferEnd)
+        {
+            input = bufferStart;
+        }
+        if (reinterpret_cast<const volatile HdmiCdcCommand*>(input)->value() != value)
+        {
+            return copies + 1;
+        }
+    }
+    // Allow at most 126 queued copies, keeping the total count within 0x7F.
+    size_t limit = remainingBytes / 3;
+    if (limit > 126)
+    {
+        limit = 126;
+    }
+    // Bound the scan once instead of testing reserved addresses in the loop.
+    // NOTE: Ascending runs stop before 0xFF00; descending runs stop after zero.
+    const size_t addressLimit = (addressStep > 0) ? (0xFF00 - address) : (address + 1);
+    if (limit > addressLimit)
+    {
+        limit = addressLimit;
+    }
+    // The first queued match and both short probes have now matched.
+    size_t copies = 3;
+    if (copies == limit)
+    {
+        return copies + 1;
+    }
+    input += 3;
+    if (input == bufferEnd)
+    {
+        input = bufferStart;
+    }
+    // Count by pointer distance on exit, and inspect four records per loop.
+    // Each contiguous span is bounded before any loads, including at wrap.
+    for (;;)
+    {
+        const volatile uint8_t* const spanStart = input;
+        size_t spanCount = (bufferEnd - input) / 3;
+        if (spanCount > (limit - copies))
+        {
+            spanCount = limit - copies;
+        }
+        const volatile uint8_t* const groupedEnd = input + (spanCount & ~size_t(3)) * 3;
+        while (input != groupedEnd)
+        {
+            value += addressStep;
+            if (reinterpret_cast<const volatile HdmiCdcCommand*>(input)->value() != value)
+            {
+                return copies + (input - spanStart) / 3 + 1;
+            }
+            value += addressStep;
+            if (reinterpret_cast<const volatile HdmiCdcCommand*>(input + 3)->value() != value)
+            {
+                return copies + (input - spanStart) / 3 + 2;
+            }
+            value += addressStep;
+            if (reinterpret_cast<const volatile HdmiCdcCommand*>(input + 6)->value() != value)
+            {
+                return copies + (input - spanStart) / 3 + 3;
+            }
+            value += addressStep;
+            if (reinterpret_cast<const volatile HdmiCdcCommand*>(input + 9)->value() != value)
+            {
+                return copies + (input - spanStart) / 3 + 4;
+            }
+            input += 12;
+        }
+        // Check any remaining one to three records in this contiguous span.
+        const volatile uint8_t* const spanEnd = spanStart + spanCount * 3;
+        while (input != spanEnd)
+        {
+            value += addressStep;
+            if (reinterpret_cast<const volatile HdmiCdcCommand*>(input)->value() != value)
+            {
+                return copies + (input - spanStart) / 3 + 1;
+            }
+            input += 3;
+        }
+        // Continue at the ring start only if the bounded scan has more to read.
+        copies += spanCount;
+        if (copies == limit)
+        {
+            return copies + 1;
+        }
+        input = bufferStart;
+    }
+}
+
+// Pack captured commands into one video packet, preserving their order.
+// NOTE: captured is the first command, already removed by hdmiCdcOnTick;
+// remainingBytes bounds the queued snapshot and excludes that command.
+FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPacket(
+    uint32_t captured, size_t remainingBytes)
+{
+    // Captured commands are complete three-byte records, so each record
+    // is contiguous even when the read cursor reaches the ring boundary.
+    static_assert((CDC_BUFFER_SIZE % 3) == 0, "CDC commands must not straddle the ring end");
+    const volatile uint8_t* const bufferStart = hdmiCdcBuffer.getBufferPointer();
+    const volatile uint8_t* const bufferEnd = bufferStart + CDC_BUFFER_SIZE;
+    const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
+    size_t outputSize = 0;
+    for (;;)
+    {
+        // Keep run arithmetic native-width; reserved addresses stop a run
+        // before it could wrap through the 16-bit address boundary.
+        uint32_t address = captured & 0xFFFF;
+        uint8_t data = captured >> 16;
+        // Detect frame marker, and update frame timings
+        if (address == CDC_FRAME_MARKER_ADDRESS)
+        {
+            hdmiCdcResolveFrameMarker();
+        }
+
+        uint8_t extension = 0x00;
+
+        bool isRun = false;
+        int32_t addressStep = 1;
+        uint32_t nextAddress = 0;
+        uint8_t nextData = 0;
+        size_t nextDataSize = 0;
+        // Peek ahead to choose a run direction outside the reserved controls.
+        // Reserve its header, first escaped value and two-byte run terminator.
+        if ((address < 0xFF00) && (remainingBytes >= 3))
+        {
+            const volatile HdmiCdcCommand* command =
+                reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+            nextAddress = command->address;
+            nextData = command->data;
+            nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
+            if (nextAddress == (address - 1))
+            {
+                addressStep = -1;
+            }
+            isRun = (nextAddress < 0xFF00) &&
+                (nextAddress == (address + addressStep)) &&
+                ((outputSize + 4 + nextDataSize + 2) <= CDC_PACKET_SIZE);
+            if (isRun)
+            {
+                extension |= CDC_EXTENSION_INCREMENTAL;
+                if (addressStep < 0)
+                {
+                    // Stack-based screen fills arrive in descending
+                    // address order. Preserve that order on the wire.
+                    extension |= CDC_EXTENSION_DECREMENTING;
+                }
+            }
+        }
+
+        // Emit the address, first data byte and run flags as one four-byte header.
+        const uint32_t message = captured | (uint32_t)extension << 24;
+        __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &message, sizeof(message));
+        outputSize += sizeof(message);
+
+        if (isRun)
+        {
+            do
+            {
+                // Collapse repeated values within this address run.
+                // The count includes the last byte already emitted;
+                // only use a marker when it saves packet space.
+                size_t repeatCount = 1;
+                if ((nextData == data) &&
+                    ((outputSize + 4) <= CDC_PACKET_SIZE))
+                {
+                    repeatCount = hdmiCdcCountRepeats(input,
+                        nextAddress | (uint32_t)data << 16, addressStep, remainingBytes);
+                }
+                // A two-byte token saves space for at least four ordinary
+                // copies, or three escaped B6 copies, including the first byte.
+                if ((repeatCount + nextDataSize) > 4)
+                {
+                    // Emit B6/count in place of the additional equal values.
+                    hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
+                    hdmiCdcOutputPacket[outputSize++] = repeatCount;
+                    // Advance over those records together, wrapping if needed,
+                    // then publish the freed space for the GPIO producer.
+                    const size_t repeatBytes = (repeatCount - 1) * 3;
+                    const size_t contiguous = bufferEnd - input;
+                    input = (repeatBytes >= contiguous) ?
+                        bufferStart + (repeatBytes - contiguous) : input + repeatBytes;
+                    hdmiCdcBuffer.setReadPointer(input);
+                    address += (repeatCount - 1) * addressStep;
+                    remainingBytes -= repeatBytes;
+                } else if (repeatCount == 3) {
+                    // Two ordinary copies tie a repeat marker. Emit both now
+                    // instead of scanning this short group a second time.
+                    hdmiCdcOutputPacket[outputSize++] = nextData;
+                    hdmiCdcOutputPacket[outputSize++] = nextData;
+                    const size_t contiguous = bufferEnd - input;
+                    input = (contiguous <= 6) ? bufferStart + (6 - contiguous) : input + 6;
+                    hdmiCdcBuffer.setReadPointer(input);
+                    address = nextAddress + addressStep;
+                    data = nextData;
+                    remainingBytes -= 6;
+                } else {
+                    // Emit one literal, doubling B6 to distinguish it from a marker.
+                    hdmiCdcOutputPacket[outputSize++] = nextData;
+                    if (nextData == CDC_ESCAPE)
+                    {
+                        hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
+                    }
+                    address = nextAddress;
+                    data = nextData;
+                    input += 3;
+                    if (input == bufferEnd)
+                    {
+                        input = bufferStart;
+                    }
+                    hdmiCdcBuffer.setReadPointer(input);
+                    remainingBytes -= 3;
+                }
+                // Stop at the snapshot boundary; later ISR writes wait for a
+                // subsequent packet. Otherwise peek without consuming yet.
+                if (remainingBytes < 3)
+                {
+                    break;
+                }
+
+                const volatile HdmiCdcCommand* command =
+                    reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+                nextAddress = command->address;
+                nextData = command->data;
+                nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
+            } while ((nextAddress < 0xFF00) &&
+                (nextAddress == (address + addressStep)) &&
+                ((outputSize + nextDataSize + 2) <= CDC_PACKET_SIZE));
+            // Close every incremental run before another header or packet end.
+            hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
+            hdmiCdcOutputPacket[outputSize++] = CDC_RUN_END;
+        }
+        // Start another header only when a complete command and header fit.
+        if ((remainingBytes < 3) || ((outputSize + 4) > CDC_PACKET_SIZE))
+        {
+            break;
+        }
+        const volatile HdmiCdcCommand* command =
+            reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+        captured = command->address | (uint32_t)command->data << 16;
+        input += 3;
+        if (input == bufferEnd)
+        {
+            input = bufferStart;
+        }
+        hdmiCdcBuffer.setReadPointer(input);
+        remainingBytes -= 3;
+    }
+    // Append a stop header when it fits so the receiver ignores stale filler.
+    // NOTE: With fewer than four bytes left, no further header can be read.
+    if (outputSize + 4 <= CDC_PACKET_SIZE)
+    {
+        const uint32_t terminator = 0x0000FFFF;
+        __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &terminator, sizeof(terminator));
+    }
+}
+
 FASTRUN void hdmiCdcOnTick()
 {
     // Experimentally send only complete 64-byte full-speed bulk packets. After
     // encoding commands and incremental runs, append one packet terminator.
     // The Pico ignores that header and every remaining filler byte.
+    // Snapshot queued input and wait until USB has room for the entire packet.
     size_t remainingBytes = hdmiCdcBuffer.getSize();
     const bool videoReady = (remainingBytes >= 3);
     const bool audioReady = (hdmiCdcAudioCount >= CDC_AUDIO_BLOCK_SAMPLES);
@@ -1699,161 +1997,66 @@ FASTRUN void hdmiCdcOnTick()
             hdmiCdcOutputPacket[1] = CDC_AUDIO_BLOCK_ADDRESS >> 8;
             hdmiCdcOutputPacket[2] = CDC_AUDIO_BLOCK_SAMPLES;
             hdmiCdcOutputPacket[3] = 0x00;
-            for (size_t i = 0; i < CDC_AUDIO_BLOCK_SAMPLES; ++i)
+            const size_t first = CDC_AUDIO_BUFFER_SIZE - hdmiCdcAudioRead;
+            if (first >= CDC_AUDIO_BLOCK_SAMPLES)
             {
-                hdmiCdcOutputPacket[4 + i] = hdmiCdcAudioBuffer[hdmiCdcAudioRead];
-                hdmiCdcAudioRead = (hdmiCdcAudioRead + 1) & (CDC_AUDIO_BUFFER_SIZE - 1);
+                // Copy the whole PCM block directly when it does not wrap.
+                memcpy(hdmiCdcOutputPacket + 4, hdmiCdcAudioBuffer + hdmiCdcAudioRead,
+                    CDC_AUDIO_BLOCK_SAMPLES);
+            } else if ((hdmiCdcAudioRead & 3) == 0) {
+                // Normal packet reads remain word aligned. Keep wrapped
+                // copies word-sized too; overflow-discard offsets fall back
+                // to the general byte-aligned copy below.
+                size_t offset = hdmiCdcAudioRead;
+                #pragma GCC unroll 15
+                for (size_t i = 0; i < CDC_AUDIO_BLOCK_SAMPLES; i += 4)
+                {
+                    uint32_t samples;
+                    __builtin_memcpy(&samples, hdmiCdcAudioBuffer + offset, sizeof(samples));
+                    __builtin_memcpy(hdmiCdcOutputPacket + 4 + i, &samples, sizeof(samples));
+                    offset = (offset + 4) & (CDC_AUDIO_BUFFER_SIZE - 1);
+                }
+            } else {
+                // Split an unaligned wrapped block between ring end and start.
+                memcpy(hdmiCdcOutputPacket + 4, hdmiCdcAudioBuffer + hdmiCdcAudioRead, first);
+                memcpy(hdmiCdcOutputPacket + 4 + first, hdmiCdcAudioBuffer,
+                    CDC_AUDIO_BLOCK_SAMPLES - first);
             }
+            // Consume all 60 samples once the packet owns a copy of them.
+            hdmiCdcAudioRead = (hdmiCdcAudioRead + CDC_AUDIO_BLOCK_SAMPLES) &
+                (CDC_AUDIO_BUFFER_SIZE - 1);
             hdmiCdcAudioCount -= CDC_AUDIO_BLOCK_SAMPLES;
             hdmiCdcLastPacketWasAudio = true;
             hdmiCdcWritePacket();
             return;
         }
-        size_t outputSize = 0;
-        while ((outputSize + 4) <= CDC_PACKET_SIZE)
+        // Free the first record before entering the encoder so a full ring
+        // can accept GPIO-captured writes throughout packet construction.
+        const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
+        const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
+        const volatile HdmiCdcCommand* command =
+            reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+        const uint32_t captured = command->address | (uint32_t)command->data << 16;
+        input += 3;
+        if (input == (start + CDC_BUFFER_SIZE))
         {
-            bool hasCommand = (remainingBytes >= 3);
-            if (hasCommand)
-            {
-                uint16_t address = 0xFFFF;
-                uint8_t data = 0x00;
-                if (hasCommand)
-                {
-                    uint8_t command[3];
-                    hdmiCdcBuffer.readFixedBlock(command);
-                    address = command[0];
-                    address |= (uint16_t)command[1] << 8;
-                    data = command[2];
-                    remainingBytes -= 3;
-
-                    // Detect frame marker, and update frame timings
-                    if (address == CDC_FRAME_MARKER_ADDRESS)
-                    {
-                        hdmiCdcResolveFrameMarker();
-                    }
-                }
-
-                uint8_t extension = 0x00;
-
-                bool isRun = false;
-                int16_t addressStep = 1;
-                uint8_t nextCommand[3];
-                uint16_t nextAddress = 0;
-                uint8_t nextData = 0;
-                size_t nextDataSize = 0;
-                if (hasCommand && (address < 0xFF00) && (remainingBytes >= 3))
-                {
-                    hdmiCdcBuffer.peekFixedBlock(nextCommand);
-                    nextAddress = nextCommand[0];
-                    nextAddress |= (uint16_t)nextCommand[1] << 8;
-                    nextData = nextCommand[2];
-                    nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
-                    if (nextAddress == (uint16_t)(address - 1))
-                    {
-                        addressStep = -1;
-                    }
-                    isRun = (nextAddress < 0xFF00) &&
-                        (nextAddress == (uint16_t)(address + addressStep)) &&
-                        ((outputSize + 4 + nextDataSize + 2) <= CDC_PACKET_SIZE);
-                    if (isRun)
-                    {
-                        extension |= CDC_EXTENSION_INCREMENTAL;
-                        if (addressStep < 0)
-                        {
-                            // Stack-based screen fills arrive in descending
-                            // address order. Preserve that order on the wire.
-                            extension |= CDC_EXTENSION_DECREMENTING;
-                        }
-                    }
-                }
-
-                hdmiCdcOutputPacket[outputSize++] = address & 0xFF;
-                hdmiCdcOutputPacket[outputSize++] = address >> 8;
-                hdmiCdcOutputPacket[outputSize++] = data;
-                hdmiCdcOutputPacket[outputSize++] = extension;
-
-                if (isRun)
-                {
-                    do
-                    {
-                        // Collapse repeated values within this address run.
-                        // The count includes the last byte already emitted;
-                        // only use a marker when it saves packet space.
-                        uint8_t repeatCount = 1;
-                        uint16_t repeatAddress = address;
-                        if ((nextData == data) &&
-                            ((outputSize + 4) <= CDC_PACKET_SIZE))
-                        {
-                            size_t offset = 0;
-                            while ((repeatCount < 0x7F) &&
-                                ((offset + 3) <= remainingBytes))
-                            {
-                                uint16_t candidate = hdmiCdcBuffer.peekRaw(offset);
-                                candidate |= (uint16_t)hdmiCdcBuffer.peekRaw(offset + 1) << 8;
-                                if ((candidate >= 0xFF00) ||
-                                    (candidate != (uint16_t)(repeatAddress + addressStep)) ||
-                                    (hdmiCdcBuffer.peekRaw(offset + 2) != data))
-                                {
-                                    break;
-                                }
-                                repeatAddress = candidate;
-                                ++repeatCount;
-                                offset += 3;
-                            }
-                        }
-                        if (((repeatCount - 1) * nextDataSize) > 2)
-                        {
-                            hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
-                            hdmiCdcOutputPacket[outputSize++] = repeatCount;
-                            for (uint8_t copy = 1; copy < repeatCount; ++copy)
-                            {
-                                hdmiCdcBuffer.discardFixedBlock<3>();
-                            }
-                            address = repeatAddress;
-                            remainingBytes -= (repeatCount - 1) * 3;
-                        } else {
-                            hdmiCdcBuffer.discardFixedBlock<3>();
-                            hdmiCdcOutputPacket[outputSize++] = nextData;
-                            if (nextData == CDC_ESCAPE)
-                            {
-                                hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
-                            }
-                            address = nextAddress;
-                            data = nextData;
-                            remainingBytes -= 3;
-                        }
-                        if (remainingBytes < 3)
-                        {
-                            break;
-                        }
-
-                        hdmiCdcBuffer.peekFixedBlock(nextCommand);
-                        nextAddress = nextCommand[0];
-                        nextAddress |= (uint16_t)nextCommand[1] << 8;
-                        nextData = nextCommand[2];
-                        nextDataSize = (nextData == CDC_ESCAPE) ? 2 : 1;
-                    } while ((nextAddress < 0xFF00) &&
-                        (nextAddress == (uint16_t)(address + addressStep)) &&
-                        ((outputSize + nextDataSize + 2) <= CDC_PACKET_SIZE));
-                    hdmiCdcOutputPacket[outputSize++] = CDC_ESCAPE;
-                    hdmiCdcOutputPacket[outputSize++] = CDC_RUN_END;
-                }
-            } else {
-                break;
-            }
+            input = start;
         }
-        if (outputSize != 0)
+        hdmiCdcBuffer.setReadPointer(input);
+        remainingBytes -= 3;
+        // Send an isolated command directly. Frame markers still go through
+        // the encoder so their timing state is updated before transmission.
+        if ((remainingBytes == 0) && ((captured & 0xFFFF) != CDC_FRAME_MARKER_ADDRESS))
         {
-            if (outputSize + 4 <= CDC_PACKET_SIZE)
-            {
-                hdmiCdcOutputPacket[outputSize++] = 0xFF;
-                hdmiCdcOutputPacket[outputSize++] = 0xFF;
-                hdmiCdcOutputPacket[outputSize++] = 0x00;
-                hdmiCdcOutputPacket[outputSize++] = 0x00;
-            }
-            hdmiCdcLastPacketWasAudio = false;
-            hdmiCdcWritePacket();
+            __builtin_memcpy(hdmiCdcOutputPacket, &captured, sizeof(captured));
+            const uint32_t terminator = 0x0000FFFF;
+            __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
+        } else {
+            hdmiCdcPackVideoPacket(captured, remainingBytes);
         }
+        // Hand the completed video packet to the byte-wise USB sender.
+        hdmiCdcLastPacketWasAudio = false;
+        hdmiCdcWritePacket();
     }
 }
 #endif

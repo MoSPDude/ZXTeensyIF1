@@ -38,6 +38,28 @@ template <size_t BUFFER_SIZE> class RingBuffer
             return (BUFFER_SIZE - 1 - getSize());
         }
 
+        // Let a bounded reader walk published data without reloading the tail.
+        // Commit consumed blocks promptly so an ISR producer can reuse them.
+        // NOTE: The caller must limit reads to the captured size; obtaining
+        // a pointer does not consume any data or reserve newly written bytes.
+        inline __attribute__((always_inline)) const volatile uint8_t* getReadPointer()
+        {
+            return buffer + bufferTail;
+        }
+
+        // Expose the ring start so a local read cursor can wrap at its end.
+        inline __attribute__((always_inline)) const volatile uint8_t* getBufferPointer()
+        {
+            return buffer;
+        }
+
+        // Publish a consumed block in one tail update, freeing it for writes.
+        // NOTE: position must point inside this buffer, after wrapping.
+        inline __attribute__((always_inline)) void setReadPointer(const volatile uint8_t* position)
+        {
+            bufferTail = position - buffer;
+        }
+
         inline __attribute__((always_inline)) void write(uint8_t data)
         {
             buffer[bufferHead] = data;
