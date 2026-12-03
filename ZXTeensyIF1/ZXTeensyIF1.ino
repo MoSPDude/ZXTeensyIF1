@@ -3584,6 +3584,7 @@ FASTRUN void loop()
         tzxPlayer.onTick();
         zxC3OnTick();
         printerPort.onTick();
+        rtcTeensy.onTick();
         if (wifiNtpEnabled && wifiNtp.onTick())
         {
             // Update the RTC now time has been received

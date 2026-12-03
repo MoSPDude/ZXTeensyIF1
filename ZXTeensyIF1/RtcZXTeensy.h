@@ -20,6 +20,7 @@ class RtcZXTeensy
         volatile bool is24Hour;
         volatile bool hasModified;
         volatile bool needsRtcSet;
+        volatile bool needsRtcAccess;
 
         inline __attribute__((always_inline)) void updateRegisters()
         {
@@ -74,7 +75,7 @@ class RtcZXTeensy
 
     public :
         RtcZXTeensy() : regBank(), hasHold(false), is24Hour(true),
-            hasModified(false), needsRtcSet(false)
+            hasModified(false), needsRtcSet(false), needsRtcAccess(false)
         {
             for (int i = 0; i < 14; ++i) {
                 regBank[i] = 0;
@@ -88,13 +89,18 @@ class RtcZXTeensy
             switch (value)
             {
                 case 0x0d :
-                    return (hasHold ? 0x01 : 0x02);
+                    if (hasHold)
+                    {
+                        return (needsRtcAccess ? 0x03 : 0x01);
+                    } else {
+                        return 0x02;
+                    }
                 case 0x0e :
                     return regBank[13];
                 case 0x0f :
                     return (is24Hour ? 0x04 : 0x00);
                 default :
-                    return regBank[value];
+                    return (needsRtcAccess ? 0x00 : regBank[value]);
             }
         }
 
@@ -103,14 +109,8 @@ class RtcZXTeensy
             switch (value)
             {
                 case 0x0d :
-                    if (hasModified)
-                    {
-                        updateTime();
-                        hasModified = false;
-                    } else {
-                        updateRegisters();
-                    }
                     hasHold = (data & 0x01);
+                    needsRtcAccess = true;
                     break;
                 case 0x0e :
                     regBank[13] = (data & 0x0f);
@@ -133,6 +133,25 @@ class RtcZXTeensy
                 rtc_set(timeNow);
                 setSyncProvider(getTeensy3Time);
                 needsRtcSet = false;
+            }
+        }
+
+        inline __attribute__((always_inline)) void onTick()
+        {
+            if (needsRtcAccess)
+            {
+                if (hasModified)
+                {
+                    updateTime();
+                    hasModified = false;
+                } else {
+                    updateRegisters();
+                }
+                if (!hasHold)
+                {
+                    updateRtc();
+                }
+                needsRtcAccess = false;
             }
         }
 
