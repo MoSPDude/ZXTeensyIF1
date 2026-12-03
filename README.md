@@ -50,8 +50,8 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
 * RTC module from the Teensy
     * Accessed as a RTC-72421 on ports 0x7X3B
         * The time is only read or written when register 0xD sets HOLD to 1
-    * Uses a minor bugfixed RTC.SYS from https://velesoft.speccy.cz/zx/rtcmodule/index.htm
-        * Patched byte 6 from 0x0D to 0x7D
+    * Uses source from https://github.com/mborik/speccy2010/blob/master/z80/esxrtc/rtc.sys.a80
+        * PORT is #703B, HIADR is #70, with minor fix for HIADR being non-zero
     * Can synchronise from WiFi NTP at power on
     * Not persistent, attach a coin cell battery to VBAT
         * See https://www.pjrc.com/store/teensy41.html#timing
@@ -144,7 +144,9 @@ It borrows content, ideas and inspiration from,
     * WiFi Network Manager for the ESP-01S
 * https://velesoft.speccy.cz/zx/rtcmodule/index.htm
     * RTC_SETUP for the RTC module
-    * RTC.SYS for EsxDOS
+    * Original RTC.SYS for EsxDOS
+* https://github.com/mborik/speccy2010/tree/master/z80/esxrtc
+    * Updated RTC.SYS for EsxDOS
 * https://www.seasip.info/Unix/LibDsk/
     * lib765 FDC controller library
 * https://github.com/joepasquariello/FlasherX
