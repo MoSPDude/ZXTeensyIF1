@@ -345,7 +345,7 @@ char* menuInsertBack(menu_action_t action, uint32_t index, char* ptr, const char
     return menuInsertSettingIcon(action, index, ptr, label, CHAR_BACK);
 }
 
-inline __attribute__((always_inline)) char* menuInsertSpacer(char* ptr)
+char* menuInsertSpacer(char* ptr)
 {
     return menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP,
         ptr, "", 0);
@@ -2395,7 +2395,7 @@ char* menuGenerateMain(char* ptr)
     return ptr;
 }
 
-inline void menuGenerateHeader(const char* label)
+void menuGenerateHeader(const char* label)
 {
     menuHeaderPtr[0] = ' ';
     strncpy(&(menuHeaderPtr[1]), label, (MENU_STR_LEN - 1));

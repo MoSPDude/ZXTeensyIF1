@@ -217,14 +217,14 @@ class TzxPlayerZXTeensy
         uint32_t doScanTape(bool seekBlock, bool seekRelative,
             uint32_t blockNum, char (*tapeMarkNames)[MENU_STR_LEN]);
 
-        inline __attribute__((always_inline)) uint8_t readTapeByte()
+        uint8_t readTapeByte()
         {
             uint8_t data = *(getTapeBufferPtr());
             tapePosition += 1;
             return data;
         }
 
-        inline __attribute__((always_inline)) uint16_t readTapeWord()
+        uint16_t readTapeWord()
         {
             volatile uint8_t* ptr = getTapeBufferPtr();
             uint16_t data = *ptr++;
@@ -233,13 +233,13 @@ class TzxPlayerZXTeensy
             return data;
         }
 
-        inline __attribute__((always_inline)) void insertTapeData(size_t size)
+        void insertTapeData(size_t size)
         {
             dataBuffer.writeBlock((uint8_t*)getTapeBufferPtr(), size);
             tapePosition += size;
         }
 
-        inline __attribute__((always_inline)) size_t truncateTapeLength(size_t size)
+        size_t truncateTapeLength(size_t size)
         {
             if (size > (tapeLength - tapePosition))
             {
@@ -285,7 +285,7 @@ class TzxPlayerZXTeensy
         void end();
 
         // NOTE: onTick is main loop, so optimize
-        inline void onTick() __attribute__((always_inline, hot, optimize("O3")))
+        void onTick() __attribute__((hot, optimize("O3")))
         {
             if (isBuffering)
             {
@@ -322,7 +322,7 @@ class TzxPlayerZXTeensy
             }
         }
 
-        inline __attribute__((always_inline)) void unpause()
+        void unpause()
         {
             if (enabled && isPlaying && isPaused)
             {

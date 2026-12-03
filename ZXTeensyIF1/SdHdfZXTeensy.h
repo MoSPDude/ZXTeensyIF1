@@ -74,17 +74,17 @@ template <size_t READ_BUFFER_SIZE> class SdHdfZXTeensy
         uint32_t currentSector;
         uint32_t numSectors;
 
-        inline __attribute__((always_inline)) void writeReadData(uint8_t data)
+        void writeReadData(uint8_t data)
         {
             sdSpiReadBuffer.write(data);
         }
 
-        inline __attribute__((always_inline)) void writeStatusData()
+        void writeStatusData()
         {
             writeReadData(isSdIdle ? 0x01 : 0x00);
         }
 
-        inline __attribute__((always_inline)) void writeErrorData(uint8_t error)
+        void writeErrorData(uint8_t error)
         {
             writeReadData(error | (isSdIdle ? 0x01 : 0x00));
         }
@@ -583,7 +583,7 @@ template <size_t READ_BUFFER_SIZE> class SdHdfZXTeensy
             sdCardPath[0] = 0;
         }
 
-        inline __attribute__((always_inline)) void performTick(uint8_t data)
+        void performTick(uint8_t data)
         {
             switch (currentState)
             {

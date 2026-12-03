@@ -309,7 +309,7 @@ bool pokeIsApplyRequested()
     return pokeApplyRequested;
 }
 
-inline int8_t pokeGetTargetBank(uint8_t bank, uint16_t address, bool state128,
+int8_t pokeGetTargetBank(uint8_t bank, uint16_t address, bool state128,
     uint8_t currentBank)
 {
     if (bank >= 8)

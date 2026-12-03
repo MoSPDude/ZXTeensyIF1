@@ -33,7 +33,7 @@ class UartZXTeensy
         volatile uint8_t baudCode;
         volatile uint32_t readByteCycle;
 
-        inline __attribute__((always_inline)) uart_action_t readWriteData(uint8_t* data)
+        uart_action_t readWriteData(uint8_t* data)
         {
             uart_action_t action = (uart_action_t)uartFlagsBuffer.readRaw();
             *data = uartWriteBuffer.readRaw();
@@ -140,7 +140,7 @@ class UartZXTeensy
         }
 
         // NOTE: onTick is main loop, so optimize
-        inline void onTick() __attribute__((always_inline, hot, optimize("O3")))
+        void onTick() __attribute__((hot, optimize("O3")))
         {
             if (enabled)
             {
@@ -179,13 +179,13 @@ class UartZXTeensy
             }
         }
 
-        inline __attribute__((always_inline)) void clearReceive()
+        void clearReceive()
         {
             uartReadBuffer.clear();
             Serial8.clear();
         }
 
-        inline __attribute__((always_inline)) void clear()
+        void clear()
         {
             clearReceive();
             uartWriteBuffer.clear();

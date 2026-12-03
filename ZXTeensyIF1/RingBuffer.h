@@ -66,7 +66,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
             bufferHead = (bufferHead + 1) % BUFFER_SIZE;
         }
 
-        inline __attribute__((always_inline)) void writeBlock(uint8_t* data, size_t size)
+        void writeBlock(uint8_t* data, size_t size)
         {
             size_t head = (bufferHead + size) % BUFFER_SIZE;
             if (head < bufferHead)
@@ -98,7 +98,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
             bufferHead = head;
         }
 
-        inline __attribute__((always_inline)) void writeBlockWithToken(uint8_t token,
+        void writeBlockWithToken(uint8_t token,
             uint8_t* data, size_t size)
         {
             size_t tmpHead = (bufferHead + 1) % BUFFER_SIZE;
@@ -127,7 +127,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
             return data;
         }
 
-        inline __attribute__((always_inline)) uint8_t peekRaw(size_t offset)
+        uint8_t peekRaw(size_t offset)
         {
             size_t index = bufferTail + offset;
             while (index >= BUFFER_SIZE)
@@ -154,7 +154,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
         }
 
         template <size_t BLOCK_SIZE>
-        inline __attribute__((always_inline)) void readFixedBlock(
+        void readFixedBlock(
             uint8_t (&data)[BLOCK_SIZE])
         {
             peekFixedBlock(data);
@@ -162,7 +162,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
         }
 
         template <size_t BLOCK_SIZE>
-        inline __attribute__((always_inline)) void peekFixedBlock(
+        void peekFixedBlock(
             uint8_t (&data)[BLOCK_SIZE])
         {
             static_assert((BLOCK_SIZE > 0) && (BLOCK_SIZE <= BUFFER_SIZE),
@@ -179,7 +179,7 @@ template <size_t BUFFER_SIZE> class RingBuffer
         }
 
         template <size_t BLOCK_SIZE>
-        inline __attribute__((always_inline)) void discardFixedBlock()
+        void discardFixedBlock()
         {
             static_assert((BLOCK_SIZE > 0) && (BLOCK_SIZE <= BUFFER_SIZE),
                 "Fixed block size must fit within the ring buffer");
