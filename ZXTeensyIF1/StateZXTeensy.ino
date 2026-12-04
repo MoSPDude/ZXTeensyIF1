@@ -8,7 +8,7 @@ static const uint32_t STATE_48_FILE_SIZE = 49248;
 static const uint32_t STATE_128_FILE_SIZE = 131183;
 static const size_t STATE_SCREEN_SIZE = 0x1B00;
 static const uint8_t STATE_SIGNAL_FINISH = 0xC0;
-static const uint16_t STATE_DEVICE_VERSION = 2;
+static const uint16_t STATE_DEVICE_VERSION = 3;
 
 typedef enum {
     STATE_FILE_STATE,
@@ -317,9 +317,7 @@ void stateCaptureDeviceData(void* data)
     state->zxC3Write = zxC3Write;
     state->zxC3FlashState = zxC3FlashState;
     state->zxC3FlashSetup = zxC3FlashSetup;
-    state->mdrPresent = mdrPresent;
-    state->mdrEnabled = mdrEnabled;
-    state->mdrMaxSector = mdrMaxSector;
+    state->mdrDrive = mdrDrive;
     memcpy(state->menuBrowserPath, menuBrowserPath, MAX_PATH);
     state->tzxPresent = tzxPresent;
     state->tzxEnabled = tzxEnabled;
@@ -602,6 +600,7 @@ inline void stateApplyConfiguration()
     cfgData.divMmcSdbPath[MAX_PATH - 1] = 0;
     cfgData.dskFdaPath[MAX_PATH - 1] = 0;
     cfgData.dskFdbPath[MAX_PATH - 1] = 0;
+    cfgData.mdrPath[MAX_PATH - 1] = 0;
     cfgData.modemUrl[MAX_PATH - 1] = 0;
     cfgData.tapeFileName[MAX_PATH - 1] = 0;
 
@@ -665,9 +664,12 @@ inline __attribute__((always_inline, optimize("O3"))) void stateApplyDeviceData(
     zxC3Write = stateRestoreDevice.zxC3Write;
     zxC3FlashState = (zxc3_flash_state_t)stateRestoreDevice.zxC3FlashState;
     zxC3FlashSetup = stateRestoreDevice.zxC3FlashSetup;
-    mdrPresent = stateRestoreDevice.mdrPresent;
-    mdrEnabled = stateRestoreDevice.mdrEnabled;
-    mdrMaxSector = stateRestoreDevice.mdrMaxSector;
+    mdrDrive = stateRestoreDevice.mdrDrive;
+    char* mdrPath = menuGetMdrPath();
+    if ((mdrPath != 0) && beginSdfsSd())
+    {
+        mdrCartridge.begin(mdrPath, mdrDrive);
+    }
     memcpy(menuBrowserPath, stateRestoreDevice.menuBrowserPath, MAX_PATH);
     menuBrowserPath[MAX_PATH - 1] = 0;
     mldPresent = stateRestoreDevice.mldPresent;

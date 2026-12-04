@@ -12,6 +12,7 @@
 #include "EspNtpZXTeensy.h"
 #include "TzxPlayerZXTeensy.h"
 #include "Dsk765ZXTeensy.h"
+#include "MdrZXTeensy.h"
 #include "PrinterZXTeensy.h"
 #include "DefinesZXTeensy.h"
 
@@ -37,19 +38,27 @@ typedef enum {
     MENU_ACTION_BROWSER_OPEN_ROM,
     MENU_ACTION_BROWSER_OPEN_HDF,
     MENU_ACTION_BROWSER_OPEN_DSK,
+    MENU_ACTION_BROWSER_OPEN_MDR,
     MENU_ACTION_BROWSER_LOAD_CART,
     MENU_ACTION_BROWSER_LOAD_ZXC2,
     MENU_ACTION_BROWSER_LOAD_ZXC3,
     MENU_ACTION_BROWSER_LOAD_MLD,
     MENU_ACTION_BROWSER_LOAD_Z80,
     MENU_ACTION_BROWSER_LOAD_TZX,
-    MENU_ACTION_BROWSER_LOAD_MDR,
     MENU_ACTION_BROWSER_LOAD_MF128,
     MENU_ACTION_BROWSER_OPEN_POK,
+    MENU_ACTION_MOUNT_SD_SDA,
+    MENU_ACTION_MOUNT_SD_SDB,
     MENU_ACTION_BROWSER_MOUNT_SDA,
     MENU_ACTION_BROWSER_MOUNT_SDB,
     MENU_ACTION_BROWSER_MOUNT_FDA,
     MENU_ACTION_BROWSER_MOUNT_FDB,
+    MENU_ACTION_BROWSER_MOUNT_MDR,
+    MENU_ACTION_UNMOUNT_SDA,
+    MENU_ACTION_UNMOUNT_SDB,
+    MENU_ACTION_UNMOUNT_FDA,
+    MENU_ACTION_UNMOUNT_FDB,
+    MENU_ACTION_UNMOUNT_MDR,
     MENU_ACTION_START_SERVER,
     MENU_ACTION_STOP_SERVER,
     MENU_ACTION_SELECT_LOAD_SLOT,
@@ -63,17 +72,11 @@ typedef enum {
     MENU_ACTION_IN_GAME_SEEK_TAPE,
     MENU_ACTION_IN_GAME_SAVE_STATE,
     MENU_ACTION_IN_GAME_APPLY_POK,
-    MENU_ACTION_IN_GAME_UNMOUNT_FDA,
-    MENU_ACTION_IN_GAME_UNMOUNT_FDB,
     MENU_ACTION_IN_GAME_EJECT_TAPE,
     MENU_ACTION_IN_GAME_NMI,
     MENU_ACTION_IN_GAME_MF128,
     MENU_ACTION_IN_GAME_DIVMMC,
-    MENU_ACTION_IN_GAME_RESET,
-    MENU_ACTION_IN_GAME_UNMOUNT_SDA,
-    MENU_ACTION_IN_GAME_UNMOUNT_SDB,
-    MENU_ACTION_IN_GAME_MOUNT_SD_SDA,
-    MENU_ACTION_IN_GAME_MOUNT_SD_SDB
+    MENU_ACTION_IN_GAME_RESET
 } menu_action_t;
 
 typedef enum {
@@ -83,7 +86,8 @@ typedef enum {
     ICON_TYPE_ZXC2,
     ICON_TYPE_CART,
     ICON_TYPE_Z80,
-    ICON_TYPE_TZX
+    ICON_TYPE_TZX,
+    ICON_TYPE_MDR
 } icon_type_t;
 
 typedef enum {
@@ -219,6 +223,7 @@ typedef struct {
     char divMmcSdbPath[MAX_PATH];
     char dskFdaPath[MAX_PATH];
     char dskFdbPath[MAX_PATH];
+    char mdrPath[MAX_PATH];
     char modemUrl[MAX_PATH];
     char tapeFileName[MAX_PATH];
 } cfg_data_t;
@@ -287,9 +292,7 @@ typedef struct __attribute__((packed)) {
     uint8_t zxC3Write;
     uint8_t zxC3FlashState;
     uint8_t zxC3FlashSetup;
-    uint8_t mdrPresent;
-    uint8_t mdrEnabled;
-    uint8_t mdrMaxSector;
+    uint8_t mdrDrive;
     char menuBrowserPath[MAX_PATH];
     uint8_t tzxPresent;
     uint8_t tzxEnabled;
@@ -418,6 +421,7 @@ volatile bool sdioEnabled = false;
 volatile run_state_t globalState = STATE_RESET;
 volatile bool busRdActive = false;
 volatile bool busWrActive = false;
+volatile bool if1ControlWriteActive = false;
 volatile bool nmiPending = false;
 volatile rom_select_t nmiRomTarget = ROM_ROM0;
 
@@ -583,11 +587,9 @@ volatile trigger_state_t zxC3EraseTrigState = TRIGGER_READY;
 volatile uint32_t zxC3EraseTrigExitCount = 0;
 RingBuffer<MLD_SECTOR_COUNT> zxC3EraseBuffer;
 
-// Microdrive emulator
-static const uint8_t MDR_MAX_SECTOR = 0xB4;
-volatile bool mdrPresent = false;
-volatile bool mdrEnabled = false;
-volatile uint8_t mdrMaxSector = 0;
+// Virtual Microdrive cartridge
+MdrZXTeensy mdrCartridge;
+uint8_t mdrDrive = 1;
 
 // Z80 snapshot loader banking
 static const size_t SNA_LOADER_FIRST_SIZE = 236;
@@ -970,6 +972,7 @@ inline __attribute__((always_inline, optimize("O3"))) void disableData()
     CORE_PIN34_PORTCLEAR = DATA_OUT_PIN_BITMASK;
     busRdActive = false;
     busWrActive = false;
+    if1ControlWriteActive = false;
 }
 
 inline __attribute__((always_inline, optimize("O3"))) uint16_t decodeAddress(uint32_t gpioSix)
@@ -1197,9 +1200,6 @@ inline void zxC3OnTick()
                         if (mldPresent)
                         {
                             saveMldRomFile(menuGetBrowserPath());
-                        } else if (mdrEnabled)
-                        {
-                            saveMdrEmulatorFile(menuGetBrowserPath());
                         } else {
                             saveZXC3RomFile(menuGetBrowserPath());
                         }
@@ -1263,9 +1263,10 @@ void updateDivMmcRamPtrs()
         divMmcRamArray[ramBank & (RAM_PAGE_COUNT - 1)];
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void divMmcUpdateInterfaceOne()
+inline __attribute__((always_inline, optimize("O3"))) void divMmcUpdateInterfaceOne(bool passControl = false)
 {
-    if (!interface1Present || isDivMmcSelected() || IS_ROM_PAGED(ROM_MENU))
+    if (!interface1Present || (mdrCartridge.isDriveSelected() && !passControl) ||
+        isDivMmcSelected() || IS_ROM_PAGED(ROM_MENU))
     {
         digitalWriteFast(IF1_DIS_PIN, 1);
     } else {
@@ -1294,7 +1295,7 @@ inline __attribute__((always_inline, optimize("O3"))) void writeMappedReadDataIn
     {
         digitalWriteFast(ROMCS_PIN, 1);
     }
-    digitalWriteFast(IF1_DIS_PIN, inhibitInterfaceOne);
+    digitalWriteFast(IF1_DIS_PIN, inhibitInterfaceOne || mdrCartridge.isDriveSelected());
     writeData(data);
 }
 
@@ -1325,6 +1326,17 @@ inline __attribute__((always_inline, optimize("O3"))) void finishReadData()
     if (romCsPending)
     {
         isrPendingRomCs();
+    }
+}
+
+inline __attribute__((always_inline, optimize("O3"))) void finishWriteData()
+{
+    busWrActive = false;
+    if (if1ControlWriteActive)
+    {
+        // Restore drive ownership after the physical ULA has received the control write.
+        if1ControlWriteActive = false;
+        divMmcUpdateInterfaceOne();
     }
 }
 
@@ -2258,6 +2270,9 @@ bool beginDivMmcSd()
         divMmcHdf.end();
         divMmcSecondHdf.end();
 
+        // Commit the virtual cartridge before handing the card to raw SDIO.
+        mdrCartridge.end();
+
         // Ensure sdfs accesses are finished before continuing
         while (SD.sdfs.card()->isBusy()) { yield(); };
 
@@ -2537,241 +2552,6 @@ bool loadSnapshotFile(File RomFile, bool isSnaFile)
     return snaLoaderPresent;
 }
 
-bool loadMdrEmulatorFile(const char* fileName)
-{
-    bool result = false;
-    File mdrFile = SD.open(fileName, FILE_READ);
-    if (mdrFile)
-    {
-        uint16_t i_, j_;
-        uint8_t buffer[0x21F];
-        mdrMaxSector = 0;
-
-        // The emulator can load microdrives with 180 used sectors,
-        // in pages 1 to 6. Microdrive files may be sparse, so re-pack to fit
-        // the emulator.
-        uint8_t newSector = MDR_MAX_SECTOR;
-        for (i_ = 2; i_ < 14; i_ += 2)
-        {
-            for (j_ = 0; j_ < 0x1E; ++j_)
-            {
-                uint8_t* ptr = (uint8_t*)divMmcExtRamArray[i_] + (j_ * 0x220);
-                if (mdrFile.readBytes((char*)(ptr + 1), 0x21F) >= 0x21F)
-                {
-                    // Replace HDNUMB with new sector
-                    if (ptr[2] > mdrMaxSector)
-                    {
-                        mdrMaxSector = ptr[2];
-                    }
-                    ptr[0] = 0x00;
-                    ptr[2] = newSector--;
-
-                    // Update HDCHK for the header
-                    ptr[15] = 0;
-                    for (uint16_t x = 1; x < 15; ++x)
-                    {
-                        uint16_t y = ptr[15] + ptr[x];
-                        if (y >= 0x100)
-                        {
-                            ptr[15] += ptr[x] + 1;
-                        } else {
-                            ptr[15] += ptr[x];
-                        }
-                    }
-                } else {
-                    result = true;
-                    break;
-                }
-            }
-            if (result)
-            {
-                break;
-            }
-        }
-
-        // Continue to load sectors that are not empty, into any blank sectors
-        // that had been loaded from the file
-        i_ = 2;
-        j_ = 0;
-        while (!result)
-        {
-            // Find an existing blank sector
-            bool isUsed = false;
-            uint8_t* ptr = (uint8_t*)divMmcExtRamArray[i_] + (j_ * 0x220);
-            for (uint16_t k_ = 16; k_ < 0x220; ++k_)
-            {
-                if (ptr[k_] != 0x00)
-                {
-                    isUsed = true;
-                    break;
-                }
-            }
-
-            // Attempt to load a sector from file to replace this blank sector
-            if (!isUsed)
-            {
-                if (mdrFile.readBytes((char*)buffer, 0x21F) >= 0x21F)
-                {
-                    // Test that the loaded sector is not blank itself
-                    for (uint16_t k_ = 15; k_ < 0x21F; ++k_)
-                    {
-                        if (buffer[k_] != 0x00)
-                        {
-                            // Replace HDNUMB with existing new sector
-                            if (buffer[1] > mdrMaxSector)
-                            {
-                                mdrMaxSector = buffer[1];
-                            }
-                            ptr[1] = buffer[0];
-                            ptr[2] = newSector--;
-                            memcpy(&(ptr[3]), &(buffer[2]), 0x21D);
-                            isUsed = true;
-
-                            // Update HDCHK for the header
-                            ptr[15] = 0;
-                            for (uint16_t x = 1; x < 15; ++x)
-                            {
-                                uint16_t y = ptr[15] + ptr[x];
-                                if (y >= 0x100)
-                                {
-                                    ptr[15] += ptr[x] + 1;
-                                } else {
-                                    ptr[15] += ptr[x];
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if (!isUsed)
-                    {
-                        --j_;
-                    }
-                } else {
-                    result = true;
-                    break;
-                }
-            }
-
-            // Increment to the next sector
-            if (++j_ >= 0x1E)
-            {
-                j_ = 0;
-                i_ += 2;
-                if (i_ >= 14)
-                {
-                    // Detect if there are any more valid sectors in the file,
-                    // that cannot be loaded into the emulator
-                    result = true;
-                    while (mdrFile.readBytes((char*)buffer, 0x21F) >= 0x21F)
-                    {
-                        for (uint16_t k_ = 15; k_ < 0x21F; ++k_)
-                        {
-                            if (buffer[k_] != 0x00)
-                            {
-                                // Fail to load if more data is found, to avoid
-                                // corruption
-                                result = false;
-                                break;
-                            }
-                        }
-                        if (!result)
-                        {
-                            break;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        mdrFile.close();
-    }
-
-    // Load the microdrive emulator ROM
-    if (result &&
-        (loadRomImage(MDR_EMULATOR_ROM_PATH, (char *)divMmcExtRamArray[0],
-            ROM_PAGE_SIZE) > 0))
-    {
-        zxC2Present = true;
-        zxC3Present = true;
-        zxC2ShadowRom = true;
-        divMmcState.extRamEnabled = false;
-        romArrayPresent |= BANK_RAM;
-    }
-    return zxC2Present;
-}
-
-void saveMdrEmulatorFile(const char* fileName)
-{
-    bool result = false;
-    File mdrFile = SD.open(fileName, FILE_WRITE_BEGIN);
-    if (mdrFile)
-    {
-        // Load the header from the first sector
-        uint8_t buffer[0x21F];
-        uint8_t sector = mdrMaxSector;
-        uint8_t* ptr = (uint8_t*)divMmcExtRamArray[2];
-        memcpy(buffer, ptr + 1, 15);
-        result = true;
-
-        // Generate empty sectors that had been truncated on load
-        memset(&(buffer[0x0F]), 0x00, 0x210);
-        while (sector > MDR_MAX_SECTOR)
-        {
-            // Replace HDNUMB with new sector
-            buffer[1] = sector--;
-
-            // Update HDCHK for the header
-            buffer[14] = 0;
-            for (uint16_t x = 0; x < 14; ++x)
-            {
-                uint16_t y = buffer[14] + buffer[x];
-                if (y >= 0x100)
-                {
-                    buffer[14] += buffer[x] + 1;
-                } else {
-                    buffer[14] += buffer[x];
-                }
-            }
-
-            // Write header and zero payload
-            if (mdrFile.write(buffer, 0x21F) < 0x21F)
-            {
-                result = false;
-                break;
-            }
-        }
-
-        // Write out the existing sectors from pages 1 to 6
-        for (uint8_t i_ = 2; i_ < 14; i_ += 2)
-        {
-            if (result)
-            {
-                for (uint8_t j_ = 0; j_ < 0x1E; ++j_)
-                {
-                    uint8_t* ptr = (uint8_t*)divMmcExtRamArray[i_] + (j_ * 0x220);
-                    if (*ptr != 0xFF)
-                    {
-                        if (mdrFile.write(ptr + 1, 0x21F) >= 0x21F)
-                        {
-                            --sector;
-                        } else {
-                            result = false;
-                            break;
-                        }
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-        mdrFile.close();
-    }
-    if (!result)
-    {
-        menuPrintDebug(false, F_CSTR("Failed to save MDR '%s'"), fileName);
-    }
-}
-
 bool loadForegroundRom()
 {
     // Enable the DivMMC RAM
@@ -2916,7 +2696,6 @@ void handleStateResetEntry()
         zxC2Present = false;
         zxC3Present = false;
         mldPresent = false;
-        mdrPresent = false;
         snaLoaderPresent = false;
         tzxPresent = false;
         menuClearConfiguration();
@@ -3143,6 +2922,9 @@ void handleStateReset()
         stateFinishSave(false);
     }
 
+    // Commit cartridge writes before reset can reopen the SD filesystem.
+    mdrCartridge.end();
+
     // Handle actions before warm reset
     if (globalState == STATE_RESET_HARD)
     {
@@ -3217,7 +2999,6 @@ void handleStateReset()
     mldEepProgram = MLD_EEP_IDLE;
     mldEepSector = 0;
     mldEepProgramRemaining = 0;
-    mdrEnabled = false;
     uartEnabled = false;
     elementRegistersEnabled = false;
     elementRegister = 0x00;
@@ -3308,10 +3089,9 @@ void handleStateReset()
             dskController.begin(menuGetFdcFdaPath(), dskEnableDriveB,
                 menuGetFdcFdbPath());
         }
-        if (mdrPresent && beginSdfsSd() &&
-            loadMdrEmulatorFile(menuGetBrowserPath()))
+        if (interface1Present && beginSdfsSd())
         {
-            mdrEnabled = true;
+            mdrCartridge.begin(menuGetMdrPath(), mdrDrive);
         }
         if (tzxPresent && isTzxRamAvailable() && beginSdfsSd())
         {
@@ -3765,8 +3545,8 @@ FASTRUN void loop()
                         }
                         break;
                     case MENU_ACTION_BROWSER_MOUNT_SDA :
-                    case MENU_ACTION_IN_GAME_MOUNT_SD_SDA :
-                    case MENU_ACTION_IN_GAME_UNMOUNT_SDA :
+                    case MENU_ACTION_MOUNT_SD_SDA :
+                    case MENU_ACTION_UNMOUNT_SDA :
                         if (divMmcState.enabled && beginSdfsSd())
                         {
                             divMmcHdf.reset(true);
@@ -3788,8 +3568,8 @@ FASTRUN void loop()
                         }
                         break;
                     case MENU_ACTION_BROWSER_MOUNT_SDB :
-                    case MENU_ACTION_IN_GAME_MOUNT_SD_SDB :
-                    case MENU_ACTION_IN_GAME_UNMOUNT_SDB :
+                    case MENU_ACTION_MOUNT_SD_SDB :
+                    case MENU_ACTION_UNMOUNT_SDB :
                         if (divMmcState.enabled && beginSdfsSd())
                         {
                             divMmcSecondHdf.reset(true);
@@ -3812,12 +3592,19 @@ FASTRUN void loop()
                         break;
                     case MENU_ACTION_BROWSER_MOUNT_FDA :
                     case MENU_ACTION_BROWSER_MOUNT_FDB :
-                    case MENU_ACTION_IN_GAME_UNMOUNT_FDA :
-                    case MENU_ACTION_IN_GAME_UNMOUNT_FDB :
+                    case MENU_ACTION_UNMOUNT_FDA :
+                    case MENU_ACTION_UNMOUNT_FDB :
                         if (dskEnabled && beginSdfsSd())
                         {
                             dskController.insertDisks(menuGetFdcFdaPath(),
                                 menuGetFdcFdbPath());
+                        }
+                        break;
+                    case MENU_ACTION_BROWSER_MOUNT_MDR :
+                    case MENU_ACTION_UNMOUNT_MDR :
+                        if (interface1Present && beginSdfsSd())
+                        {
+                            mdrCartridge.begin(menuGetMdrPath(), mdrDrive);
                         }
                         break;
                     default :
@@ -3910,8 +3697,9 @@ FASTRUN void loop()
     httpOnTick();
 #endif
 
-    // Run FDC actions
+    // Run virtual disk actions outside the GPIO ISR.
     dskController.onTick();
+    mdrCartridge.onTick();
 
     // Run save/restore state actions
     stateOnTick();
@@ -4656,7 +4444,7 @@ FASTRUN void isrFastGpios()
                 isrWrEvent(gpioSix);
             }
         } else {
-            busWrActive = false;
+            finishWriteData();
 #ifdef HDMI_CDC_OUTPUT
             if ((gpioSix & IOREQ_PIN_BITMASK) == 0)
             {
@@ -4678,7 +4466,7 @@ FASTRUN void isrFastGpios()
         }
     } else {
         isrRdEvent(gpioSix);
-        busWrActive = false;
+        finishWriteData();
 
 #ifdef HDMI_CDC_OUTPUT
         if (hdmiCdcConnected)
@@ -4733,7 +4521,7 @@ FASTRUN void isrFastGpios()
     if (busWrActive &&
         (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & WR_PIN_BITMASK) != 0))
     {
-        busWrActive = false;
+        finishWriteData();
     }
 
     asm volatile ("dsb":::"memory");
@@ -5483,7 +5271,10 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                     }
                     break;
                 case 0xe7 :
-                    if (isDivMmcSelected())
+                    if (interface1Enabled && mdrCartridge.isDriveSelected())
+                    {
+                        mdrCartridge.writeData(data);
+                    } else if (isDivMmcSelected())
                     {
                         // DivMMC card select
                         writeSdSpiWriteBuffer(SD_SPI_SELECT, data);
@@ -5493,6 +5284,16 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                         } else {
                             digitalWriteFast(LED_PIN, 0);
                         }
+                    }
+                    break;
+                case 0xef :
+                    if (interface1Enabled && mdrCartridge.isMounted())
+                    {
+                        // Share read-mode selection clocks with the physical drive chain.
+                        // Keep erase and write controls isolated when the virtual drive owns them.
+                        mdrCartridge.writeControl(data);
+                        if1ControlWriteActive = ((data & 0x0C) == 0x0C);
+                        divMmcUpdateInterfaceOne(if1ControlWriteActive);
                     }
                     break;
                 case 0xeb :
@@ -6083,6 +5884,20 @@ inline void isrPortReadEvent(uint32_t gpioSix)
                         writeData(mouseY >> 1);
                         break;
                 }
+            }
+            break;
+        case 0xe7 :
+            if (interface1Enabled && mdrCartridge.isDriveSelected())
+            {
+                digitalWriteFast(IF1_DIS_PIN, 1);
+                writeData(mdrCartridge.readData());
+            }
+            break;
+        case 0xef :
+            if (interface1Enabled && mdrCartridge.isDriveSelected())
+            {
+                digitalWriteFast(IF1_DIS_PIN, 1);
+                writeData(mdrCartridge.getStatusByte());
             }
             break;
         case 0xeb :

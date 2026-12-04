@@ -2,7 +2,7 @@
 #ifndef DEFINES_ZX_TEENSY_H
 #define DEFINES_ZX_TEENSY_H
 
-#define ZXTEENSY_VERSION "20261203"
+#define ZXTEENSY_VERSION "20261204"
 
 #define ENABLE_BUILTIN_ROM_IF1
 #define ENABLE_BUILTIN_ROM_MF128
@@ -26,7 +26,6 @@
 #define MODEM_ROM_PATH ((const char*)F("/ZXTEENSY/vtx.rom"))
 #define IF1_ROM_PATH ((const char*)F("/ZXTEENSY/if1.rom"))
 #define MENU_ROM_PATH ((const char*)F("/ZXTEENSY/menu.rom"))
-#define MDR_EMULATOR_ROM_PATH ((const char*)F("/ZXTEENSY/SPECTRA_IF1_ED2_ME_ROM_Formatted.bin"))
 #define ZXTEENSY_CFG_PATH ((const char*)F("/ZXTEENSY/ZXTEENSY.CFG"))
 #define NETMAN_Z80_PATH ((const char*)F("/ZXTEENSY/netman.z80"))
 #define RTC_SETUP_Z80_PATH ((const char*)F("/ZXTEENSY/rtc_setup.z80"))

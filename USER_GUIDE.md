@@ -89,18 +89,18 @@ between batches of files. Use left and right to move between pages at a time.
 
 | File extension | Browser action |
 |----------------|----------------|
-| `.rom`, `.bin` | Opens the ROM cartridge type selector. |
-| `.mld` | Loads a Dandanator cartridge. |
-| `.z80`, `.sna` | Loads a Spectrum snapshot. |
-| `.hdf`, `.img` | Offers DivMMC drive targets. |
-| `.dsk` | Offers Spectrum +3 floppy drive targets. |
-| `.mdr` | Loads through the Microdrive Emulator, when available. |
-| `.tap`, `.tzx` | Loads a tape image. |
-| `.pok` | Opens the trainer selector when browsing from the In-Game Menu. |
-| Other | Opens a menu asking how to use the file. |
+| `.rom`, `.bin` | Opens the ROM cartridge type selector |
+| `.mld` | Load as a Dandanator cartridge |
+| `.z80`, `.sna` | Load as a Spectrum snapshot |
+| `.hdf`, `.img` | Load as a DivMMC disk drive image |
+| `.dsk` | Load as a Spectrum +3 floppy disk image |
+| `.mdr` | Load as a Microdrive cartridge image, when the Interface 1 ROM is available |
+| `.tap`, `.tzx` | Load as a tape image |
+| `.pok` | Opens the trainer selector when browsing from the In-Game Menu |
+| Other | Opens a menu asking how to use the file |
 
-Loading a cartridge or snapshot replaces the running program. Mounting a disk
-image attaches it to a drive for use by the Spectrum's software.
+Loading a ROM cartridge or snapshot replaces the running program. Mounting a disk
+or Microdrive image attaches it to a drive for use by the Spectrum's software.
 
 ### Reading a long filename
 
@@ -156,6 +156,22 @@ Select a `.dsk` file, then choose **Mount as FDD A:** or **Mount as FDD B:**.
 Use A: for the first drive and B: for the second. When mounting from the Main
 Menu, the FDC is enabled automatically; choosing B: also enables the second
 drive. In-game mounting requires the FDC and the selected drive to be enabled.
+
+### Using a virtual Microdrive cartridge
+
+Select an existing `.mdr` image, then choose **Mount in Microdrive 1** through
+**Mount in Microdrive 8**. This mounts the image without resetting the Spectrum,
+enables Interface 1 and disables DivMMC. One virtual cartridge can be mounted
+at a time.
+
+![Virtual Microdrive drive selector](Images/browser-mount-mdr.png)
+
+Use the normal Interface 1 commands, such as `CAT 1`, `SAVE *"m";1;"name"`,
+`LOAD *"m";1;"name"` and `FORMAT "m";1;"label"`, substituting the selected drive
+number. Writes and formatting update the mounted image on the SD card.
+
+If you select a Microdrive number that exists, then the external drive motor
+will run whilst the virtual drive is being accessed.
 
 ## Loading a system ROM
 

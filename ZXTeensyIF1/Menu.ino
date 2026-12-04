@@ -2,11 +2,12 @@
 #include "StringsZXTeensy.h"
 #include "DefinesZXTeensy.h"
 
-static const uint8_t CHAR_BORDER = 17;
-static const uint8_t CHAR_BACK = 18;
-static const uint8_t CHAR_DIR = 19;
-static const uint8_t CHAR_TICK = 20;
+static const uint8_t CHAR_BORDER = 16;
+static const uint8_t CHAR_BACK = 17;
+static const uint8_t CHAR_DIR = 18;
+static const uint8_t CHAR_TICK = 19;
 // NOTE: The characters below are hard coded values in strings
+static const uint8_t CHAR_MDR = 20;
 static const uint8_t CHAR_USD = 21;
 static const uint8_t CHAR_EJECT = 22;
 static const uint8_t CHAR_DSK = 23;
@@ -69,6 +70,7 @@ typedef enum {
     MENU_TYPE_BROWSER_OPEN_ROM,
     MENU_TYPE_BROWSER_MOUNT_HDF,
     MENU_TYPE_BROWSER_MOUNT_DSK,
+    MENU_TYPE_BROWSER_MOUNT_MDR,
     MENU_TYPE_POK_BROWSER,
     MENU_TYPE_HTTP_SERVER,
     MENU_TYPE_IN_GAME,
@@ -112,12 +114,6 @@ typedef enum {
     SETTING_ACTION_TOGGLE_PRINTER,
     SETTING_ACTION_TOGGLE_LPRINT,
     SETTING_ACTION_CLEAR_PRINTER,
-    SETTING_ACTION_MOUNT_SD_SDA,
-    SETTING_ACTION_UNMOUNT_SDA,
-    SETTING_ACTION_MOUNT_SD_SDB,
-    SETTING_ACTION_UNMOUNT_SDB,
-    SETTING_ACTION_UNMOUNT_FDA,
-    SETTING_ACTION_UNMOUNT_FDB,
     SETTING_ACTION_IN_GAME_TOGGLE_IF1,
     SETTING_ACTION_IN_GAME_TOGGLE_PRINTER,
     SETTING_ACTION_TOGGLE_HDMI_TIMEX,
@@ -141,7 +137,6 @@ typedef enum {
 cfg_data_t cfgData;
 bool menuConfigChanged = false;
 bool menuHasUpdateFw = false;
-bool menuHasMdrEmu = false;
 bool menuUnlockDrives = false;
 
 // Menu structure
@@ -277,6 +272,10 @@ char* menuInsertFileIcon(icon_type_t icon, char* ptr)
         *ptr++ = 9;
         switch (icon)
         {
+            case ICON_TYPE_MDR :
+                *ptr++ = ' ';
+                *ptr++ = CHAR_MDR;
+                break;
             case ICON_TYPE_DSK :
                 *ptr++ = ' ';
                 *ptr++ = CHAR_DSK;
@@ -416,6 +415,19 @@ char* menuInsertEject(menu_action_t action, uint32_t index, char* ptr, const cha
         label[MENU_STR_LEN] = 0;
     }
     return menuInsertSetting(action, index, ptr, label, false);
+}
+
+char* menuInsertMdrEject(char* ptr)
+{
+    char* path = menuGetMdrPath();
+    if (path != 0)
+    {
+        char drive[8];
+        snprintf(drive, sizeof(drive), "mdr%u", mdrDrive);
+        ptr = menuInsertEject(MENU_ACTION_UNMOUNT_MDR, 0, ptr,
+            CHAR_MDR, drive, false, path);
+    }
+    return ptr;
 }
 
 char* menuInsertInGameStatus(char* ptr)
@@ -808,11 +820,11 @@ menu_action_t menuGetBrowserFileAction(const char* filename, bool isDirectory,
         {
             *icon = ICON_TYPE_DSK;
             action = MENU_ACTION_BROWSER_OPEN_DSK;
-        } else if (menuHasMdrEmu &&
+        } else if (((romArrayPresent & BANK_IF1) != 0) &&
             (stricmp(fileext + 1, "mdr") == 0))
         {
-            *icon = ICON_TYPE_DSK;
-            action = MENU_ACTION_BROWSER_LOAD_MDR;
+            *icon = ICON_TYPE_MDR;
+            action = MENU_ACTION_BROWSER_OPEN_MDR;
         } else if ((stricmp(fileext + 1, "tap") == 0) ||
             (stricmp(fileext + 1, "tzx") == 0))
         {
@@ -1006,6 +1018,10 @@ char* menuGenerateInGame(char* ptr)
                 ptr, label, 0);
         }
     }
+    if (interface1Present)
+    {
+        ptr = menuInsertMdrEject(ptr);
+    }
     if (divMmcState.enabled && divMmcState.inGameUnmount)
     {
         char* sdaPath = menuGetDivMmcSdaPath();
@@ -1013,29 +1029,29 @@ char* menuGenerateInGame(char* ptr)
         bool locked = (divMmcDrive != DIVMMC_NONE);
         if ((sdaPath == 0) && ((sdbPath == 0) || (stricmp("/", sdbPath) != 0)))
         {
-            ptr = menuInsertSetting(MENU_ACTION_IN_GAME_MOUNT_SD_SDA, 0,
+            ptr = menuInsertSetting(MENU_ACTION_MOUNT_SD_SDA, 0,
                 ptr, MENU_STRINGS[STRING_MOUNT_SD_SDA], 0);
         } else {
-            ptr = menuInsertEject(MENU_ACTION_IN_GAME_UNMOUNT_SDA, 0, ptr,
+            ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDA, 0, ptr,
                 '\x15', "sda", locked, sdaPath);
         }
         if ((sdbPath == 0) && ((sdaPath == 0) || (stricmp("/", sdaPath) != 0)))
         {
-            ptr = menuInsertSetting(MENU_ACTION_IN_GAME_MOUNT_SD_SDB, 0,
+            ptr = menuInsertSetting(MENU_ACTION_MOUNT_SD_SDB, 0,
                 ptr, MENU_STRINGS[STRING_MOUNT_SD_SDB], 0);
         } else {
-            ptr = menuInsertEject(MENU_ACTION_IN_GAME_UNMOUNT_SDB, 0, ptr,
+            ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDB, 0, ptr,
                 '\x15', "sdb", locked, sdbPath);
         }
     }
     if (dskPresent)
     {
         bool locked = dskController.isMotorOn();
-        ptr = menuInsertEject(MENU_ACTION_IN_GAME_UNMOUNT_FDA, 0, ptr,
+        ptr = menuInsertEject(MENU_ACTION_UNMOUNT_FDA, 0, ptr,
             '\x17', "A:", locked, menuGetFdcFdaPath());
         if (dskEnableDriveB)
         {
-            ptr = menuInsertEject(MENU_ACTION_IN_GAME_UNMOUNT_FDB, 0, ptr,
+            ptr = menuInsertEject(MENU_ACTION_UNMOUNT_FDB, 0, ptr,
                 '\x17', "B:", locked, menuGetFdcFdbPath());
         }
     }
@@ -1228,14 +1244,30 @@ char* menuGenerateBrowserMountHdf(char* ptr)
     return ptr;
 }
 
+char* menuGenerateBrowserMountMdr(char* ptr)
+{
+    ptr = menuInsertBack(MENU_ACTION_BROWSER_CD, BROWSER_PARENT_INDEX,
+        ptr, MENU_STRINGS[STRING_CANCEL]);
+    if (!menuIsInGameMenu() || interface1Present)
+    {
+        for (uint8_t drive = 1; drive <= 8; ++drive)
+        {
+            char label[MENU_STR_LEN + 1];
+            snprintf(label, sizeof(label), MENU_STRINGS[STRING_MOUNT_MDR], drive);
+            ptr = menuInsertSetting(MENU_ACTION_BROWSER_MOUNT_MDR, drive, ptr, label, 0);
+        }
+    }
+    return ptr;
+}
+
 char* menuGenerateBrowserOpen(char* ptr)
 {
     ptr = menuGenerateBrowserOpenRom(ptr);
     ptr = menuInsertSetting(MENU_ACTION_BROWSER_LOAD_Z80, 0, ptr, MENU_STRINGS[STRING_LOAD_Z80], 0);
     ptr = menuInsertSetting(MENU_ACTION_BROWSER_LOAD_TZX, 0, ptr, MENU_STRINGS[STRING_LOAD_TZX], 0);
-    if (menuHasMdrEmu)
+    if (!menuIsInGameMenu() || interface1Present)
     {
-        ptr = menuInsertSetting(MENU_ACTION_BROWSER_LOAD_MDR, 0, ptr, MENU_STRINGS[STRING_LOAD_MDR], 0);
+        ptr = menuInsertSetting(MENU_ACTION_BROWSER_OPEN_MDR, 0, ptr, MENU_STRINGS[STRING_LOAD_MDR], 0);
     }
     if ((menuUnlockDrives || !dskController.isMotorOn()) &&
         (!menuIsInGameMenu() || dskEnabled))
@@ -2070,8 +2102,8 @@ char* menuGenerateSettings(char* ptr)
                 File tmpFile = SD.open(tmpPath, FILE_READ);
                 if (tmpFile)
                 {
-                    ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_SDA,
-                        ptr, '\x15', "sda", false, tmpPath);
+                    ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDA, 0, ptr, '\x15',
+                        "sda", false, tmpPath);
                     tmpFile.close();
                 } else {
                     cfgData.divMmcSdaPath[0] = 0;
@@ -2079,15 +2111,15 @@ char* menuGenerateSettings(char* ptr)
             } else {
                 ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC_LOCK_SD,
                     ptr, MENU_STRINGS[STRING_DIVMMC_LOCK_SD], divMmcState.sdReadOnly);
-                ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_SDA,
-                    ptr, '\x15', "sda", false, MENU_STRINGS[STRING_SD_CARD]);
+                ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDA, 0, ptr, '\x15',
+                    "sda", false, MENU_STRINGS[STRING_SD_CARD]);
                 isSdSda = true;
             }
         }
         if (menuGetDivMmcSdaPath() == 0)
         {
-            ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_MOUNT_SD_SDA,
-                ptr, MENU_STRINGS[STRING_MOUNT_SD_SDA], 0);
+            ptr = menuInsertSetting(MENU_ACTION_MOUNT_SD_SDA, 0, ptr,
+                MENU_STRINGS[STRING_MOUNT_SD_SDA], 0);
         }
         tmpPath = menuGetDivMmcSdbPath();
         if (tmpPath != 0)
@@ -2097,8 +2129,8 @@ char* menuGenerateSettings(char* ptr)
                 File tmpFile = SD.open(tmpPath, FILE_READ);
                 if (tmpFile)
                 {
-                    ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_SDB,
-                        ptr, '\x15', "sdb", false, tmpPath);
+                    ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDB, 0, ptr, '\x15',
+                        "sdb", false, tmpPath);
                     tmpFile.close();
                 } else {
                     cfgData.divMmcSdbPath[0] = 0;
@@ -2109,14 +2141,14 @@ char* menuGenerateSettings(char* ptr)
             } else {
                 ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC_LOCK_SD,
                     ptr, MENU_STRINGS[STRING_DIVMMC_LOCK_SD], divMmcState.sdReadOnly);
-                ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_SDB,
-                    ptr, '\x15', "sdb", false, MENU_STRINGS[STRING_SD_CARD]);
+                ptr = menuInsertEject(MENU_ACTION_UNMOUNT_SDB, 0, ptr, '\x15',
+                    "sdb", false, MENU_STRINGS[STRING_SD_CARD]);
             }
         }
         if (!isSdSda && (menuGetDivMmcSdbPath() == 0))
         {
-            ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_MOUNT_SD_SDB,
-                ptr, MENU_STRINGS[STRING_MOUNT_SD_SDB], 0);
+            ptr = menuInsertSetting(MENU_ACTION_MOUNT_SD_SDB, 0, ptr,
+                MENU_STRINGS[STRING_MOUNT_SD_SDB], 0);
         }
     }
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_FDC,
@@ -2125,18 +2157,22 @@ char* menuGenerateSettings(char* ptr)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_FDC_FDB,
             ptr, MENU_STRINGS[STRING_ENABLE_FDC_FDB], dskEnableDriveB);
-        ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_FDA, ptr,
-            '\x17', "A:", false, menuGetFdcFdaPath());
+        ptr = menuInsertEject(MENU_ACTION_UNMOUNT_FDA, 0, ptr, '\x17', "A:",
+            false, menuGetFdcFdaPath());
         if (dskEnableDriveB)
         {
-            ptr = menuInsertEject(MENU_ACTION_SETTING, SETTING_ACTION_UNMOUNT_FDB,
-                ptr, '\x17', "B:", false, menuGetFdcFdbPath());
+            ptr = menuInsertEject(MENU_ACTION_UNMOUNT_FDB, 0, ptr, '\x17', "B:",
+                false, menuGetFdcFdbPath());
         }
     }
     if ((romArrayPresent & BANK_IF1) != 0)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_IF1,
             ptr, MENU_STRINGS[STRING_ENABLE_IF1], interface1Present);
+        if (interface1Present)
+        {
+            ptr = menuInsertMdrEject(ptr);
+        }
     }
     if ((romArrayPresent & BANK_MF128) != 0)
     {
@@ -2506,6 +2542,10 @@ void menuGenerate()
             menuGenerateBrowserHeader();
             textPtr = menuGenerateBrowserMountDsk(textPtr);
             break;
+        case MENU_TYPE_BROWSER_MOUNT_MDR :
+            menuGenerateBrowserHeader();
+            textPtr = menuGenerateBrowserMountMdr(textPtr);
+            break;
         case MENU_TYPE_HTTP_SERVER :
             menuGenerateHeader(MENU_STRINGS[STRING_OPEN_HTTP_SERVER]);
             textPtr = menuGenerateHttpServer(textPtr);
@@ -2610,16 +2650,6 @@ void menuInitialise(volatile uint8_t* romPtr, volatile uint8_t* ramPtr)
     // Store the variable width font width table
     address = ((menuPtr[(MENU_TEXT_WIDTHS + 1)] << 8) + menuPtr[MENU_TEXT_WIDTHS]);
     menuTextWidths = (uint8_t*)&(menuPtr[address]);
-
-    // Check for microdrive emulator ROM
-    File mdrRomFile = SD.open(MDR_EMULATOR_ROM_PATH, FILE_READ);
-    if (mdrRomFile)
-    {
-        menuHasMdrEmu = true;
-        mdrRomFile.close();
-    } else {
-        menuHasMdrEmu = false;
-    }
 }
 
 bool menuPerformSelection(uint8_t index)
@@ -2782,30 +2812,6 @@ bool menuPerformSelection(uint8_t index)
                     break;
                 case SETTING_ACTION_CLEAR_PRINTER :
                     printerPort.end();
-                    break;
-                case SETTING_ACTION_MOUNT_SD_SDA :
-                    strcpy(cfgData.divMmcSdaPath, "/");
-                    menuConfigChanged = true;
-                    break;
-                case SETTING_ACTION_UNMOUNT_SDA :
-                    cfgData.divMmcSdaPath[0] = 0;
-                    menuConfigChanged = true;
-                    break;
-                case SETTING_ACTION_MOUNT_SD_SDB :
-                    strcpy(cfgData.divMmcSdbPath, "/");
-                    menuConfigChanged = true;
-                    break;
-                case SETTING_ACTION_UNMOUNT_SDB :
-                    cfgData.divMmcSdbPath[0] = 0;
-                    menuConfigChanged = true;
-                    break;
-                case SETTING_ACTION_UNMOUNT_FDA :
-                    cfgData.dskFdaPath[0] = 0;
-                    menuConfigChanged = true;
-                    break;
-                case SETTING_ACTION_UNMOUNT_FDB :
-                    cfgData.dskFdbPath[0] = 0;
-                    menuConfigChanged = true;
                     break;
                 case SETTING_ACTION_IN_GAME_TOGGLE_IF1 :
                 {
@@ -3053,8 +3059,16 @@ bool menuPerformSelection(uint8_t index)
                 menuCurrent = menuTopMenu;
             }
             break;
+        case MENU_ACTION_BROWSER_OPEN_MDR :
+            if ((menuCurrent == MENU_TYPE_BROWSER_OPEN) ||
+                menuUpdateBrowserPath(entryIndex))
+            {
+                menuCurrent = MENU_TYPE_BROWSER_MOUNT_MDR;
+            } else {
+                menuCurrent = menuTopMenu;
+            }
+            break;
         case MENU_ACTION_BROWSER_LOAD_Z80 :
-        case MENU_ACTION_BROWSER_LOAD_MDR :
             if ((menuCurrent == MENU_TYPE_BROWSER_OPEN) ||
                 menuUpdateBrowserPath(entryIndex))
             {
@@ -3148,30 +3162,90 @@ bool menuPerformSelection(uint8_t index)
             }
             menuCurrent = menuTopMenu;
             break;
-        case MENU_ACTION_IN_GAME_MOUNT_SD_SDA :
+        case MENU_ACTION_BROWSER_MOUNT_MDR :
+            strncpy(cfgData.mdrPath, menuBrowserPath, MAX_PATH);
+            cfgData.mdrPath[MAX_PATH - 1] = 0;
+            mdrDrive = entryIndex;
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                interface1Present = true;
+                menuConfigChanged = true;
+            }
+            menuCurrent = menuTopMenu;
+            break;
+        case MENU_ACTION_MOUNT_SD_SDA :
             strcpy(cfgData.divMmcSdaPath, "/");
-            menuCurrent = menuTopMenu;
-            return false;
-        case MENU_ACTION_IN_GAME_MOUNT_SD_SDB :
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_MOUNT_SD_SDB :
             strcpy(cfgData.divMmcSdbPath, "/");
-            menuCurrent = menuTopMenu;
-            return false;
-        case MENU_ACTION_IN_GAME_UNMOUNT_SDA :
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_UNMOUNT_SDA :
             cfgData.divMmcSdaPath[0] = 0;
-            menuCurrent = menuTopMenu;
-            return false;
-        case MENU_ACTION_IN_GAME_UNMOUNT_SDB :
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_UNMOUNT_SDB :
             cfgData.divMmcSdbPath[0] = 0;
-            menuCurrent = menuTopMenu;
-            return false;
-        case MENU_ACTION_IN_GAME_UNMOUNT_FDA :
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_UNMOUNT_FDA :
             cfgData.dskFdaPath[0] = 0;
-            menuCurrent = menuTopMenu;
-            return false;
-        case MENU_ACTION_IN_GAME_UNMOUNT_FDB :
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_UNMOUNT_FDB :
             cfgData.dskFdbPath[0] = 0;
-            menuCurrent = menuTopMenu;
-            return false;
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
+        case MENU_ACTION_UNMOUNT_MDR :
+            cfgData.mdrPath[0] = 0;
+            if (menuIsInGameMenu())
+            {
+                menuCurrent = menuTopMenu;
+                return false;
+            } else {
+                menuConfigChanged = true;
+            }
+            break;
         case MENU_ACTION_IN_GAME_EJECT_TAPE :
             menuCurrent = menuTopMenu;
             return false;
@@ -3292,12 +3366,6 @@ void menuPerformAction()
             break;
         case MENU_ACTION_BROWSER_LOAD_TZX :
             tzxPresent = true;
-            break;
-        case MENU_ACTION_BROWSER_LOAD_MDR :
-            // Load new MDR image - with DivMMC and Interface 1 disabled
-            mdrPresent = true;
-            divMmcState.present = false;
-            interface1Present = false;
             break;
         case MENU_ACTION_LOAD_NETMAN :
         case MENU_ACTION_LOAD_RTC_SETUP :
@@ -3483,6 +3551,11 @@ char* menuGetFdcFdbPath()
     return ((strlen(cfgData.dskFdbPath) > 0) ? cfgData.dskFdbPath : 0);
 }
 
+char* menuGetMdrPath()
+{
+    return ((strlen(cfgData.mdrPath) > 0) ? cfgData.mdrPath : 0);
+}
+
 char* menuGetModemUrl()
 {
     return ((strlen(cfgData.modemUrl) > 0) ? cfgData.modemUrl : 0);
@@ -3666,6 +3739,7 @@ void menuClearConfiguration()
     divMmcState.sdReadOnly = true;
     divMmcState.romPresent = false;
     interface1Present = false;
+    mdrDrive = 1;
     mf128Present = false;
     mf128LoadGenie = false;
     uartPresent = false;
@@ -3803,7 +3877,17 @@ void menuLoadConfiguration(const char* cfgCfgName)
                     }
                     break;
                 case 'm' :
-                    if (strncmp("menuEnableInGame = ", cfgPtr, 19) == 0)
+                    if (strncmp("mdrPath = ", cfgPtr, 10) == 0)
+                    {
+                        strncpy(cfgData.mdrPath, &(cfgPtr[10]), MAX_PATH);
+                        cfgData.mdrPath[MAX_PATH - 1] = 0;
+                        ++count;
+                    } else if (strncmp("mdrDrive = ", cfgPtr, 11) == 0)
+                    {
+                        long drive = atol(&(cfgPtr[11]));
+                        mdrDrive = ((drive >= 1) && (drive <= 8)) ? drive : 1;
+                        ++count;
+                    } else if (strncmp("menuEnableInGame = ", cfgPtr, 19) == 0)
                     {
                         menuEnableInGame = ((cfgPtr[19] == '1') ? true : false);
                         ++count;
@@ -3938,6 +4022,7 @@ void menuSaveConfiguration()
             cfgData.dskFdbPath[(MAX_PATH - 1)] = 0;
             cfgData.modemUrl[(MAX_PATH - 1)] = 0;
             cfgData.tapeFileName[(MAX_PATH - 1)] = 0;
+            cfgData.mdrPath[MAX_PATH - 1] = 0;
 
             // Write configuration to file
             cfgFile.truncate();
@@ -3951,6 +4036,8 @@ void menuSaveConfiguration()
             cfgFile.printf("divMmcRomPresent = %0d\n", divMmcState.romPresent);
             cfgFile.printf("divMmcInGameUnmount = %0d\n", divMmcState.inGameUnmount);
             cfgFile.printf("interface1Present = %0d\n", interface1Present);
+            cfgFile.printf("mdrPath = %s\n", cfgData.mdrPath);
+            cfgFile.printf("mdrDrive = %0d\n", mdrDrive);
             cfgFile.printf("mf128Present = %0d\n", mf128Present);
             cfgFile.printf("mf128LoadGenie = %0d\n", mf128LoadGenie);
             cfgFile.printf("uartPresent = %0d\n", uartPresent);
