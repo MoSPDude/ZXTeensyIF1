@@ -180,7 +180,7 @@ static const char* const PROGMEM MENU_STRINGS[] = {
     "Load as Z80 snapshot\x09\x1C\x1D",
     "Load as tape image\x09\x1E\x1F",
     "Mount as Microdrive image\x09 \x14",
-    "Mount in Microdrive %u",
+    "Mount as Microdrive \"m\";%u\x09 \x14",
     "Load into Multiface 128 RAM",
     "Mount as DivMMC sda image\x09 \x15",
     "Mount as DivMMC sdb image\x09 \x15",

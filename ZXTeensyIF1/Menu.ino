@@ -423,7 +423,7 @@ char* menuInsertMdrEject(char* ptr)
     if (path != 0)
     {
         char drive[8];
-        snprintf(drive, sizeof(drive), "mdr%u", mdrDrive);
+        snprintf(drive, sizeof(drive), "\"m\";%u", mdrDrive);
         ptr = menuInsertEject(MENU_ACTION_UNMOUNT_MDR, 0, ptr,
             CHAR_MDR, drive, false, path);
     }
@@ -521,12 +521,9 @@ char* menuInsertInGameStatus(char* ptr)
         char zxc2Label[(MENU_STR_LEN + 1)], divMmcLabel[(MENU_STR_LEN + 1)];
         if (zxC2Present)
         {
-            if (snprintf(zxc2Label, (MENU_STR_LEN + 1), " \x18\x19%s: %d%s",
+            snprintf(zxc2Label, (MENU_STR_LEN + 1), " \x18\x19%s: %d%s",
                 zxC3Present ? "3" : "2", (zxC2RomBank >> 1),
-                (zxC2Lock ? " LOCK" : "")) >= (MENU_STR_LEN + 1))
-            {
-                zxc2Label[MENU_STR_LEN] = 0;
-            }
+                (zxC2Lock ? " LOCK" : ""));
         } else {
             zxc2Label[0] = 0;
         }
@@ -552,14 +549,10 @@ char* menuInsertInGameStatus(char* ptr)
                 isAllRam = false;
                 page = divMmcState.ramBank;
             }
-            if (snprintf(divMmcLabel, (MENU_STR_LEN + 1), " \x15 %s %s%d%s",
+            snprintf(divMmcLabel, (MENU_STR_LEN + 1), " \x15 %s %s%d%s",
                 ((divMmcDrive != DIVMMC_NONE) ? "[*]" : "[o]"),
                 (isAllRam ? "D" : ""), page,
-                (divMmcState.mapRam ? " MAPRAM" : ""))
-                    >= (MENU_STR_LEN + 1))
-            {
-                divMmcLabel[MENU_STR_LEN] = 0;
-            }
+                (divMmcState.mapRam ? " MAPRAM" : ""));
         } else {
             divMmcLabel[0] = 0;
         }
@@ -571,20 +564,42 @@ char* menuInsertInGameStatus(char* ptr)
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP,
             ptr, label, 0);
     }
-    if (dskPresent)
+    if (dskPresent || mdrCartridge.isMounted())
     {
-        if (dskEnableDriveB)
+        char dskLabel[(MENU_STR_LEN + 1)], mdrLabel[(MENU_STR_LEN + 1)];
+        if (dskPresent)
         {
-            if (snprintf(label, (MENU_STR_LEN + 1), " > \x17 %s A: %d B: %d",
-                (dskController.isMotorOn() ? "[*]" : "[o]"),
-                dskController.getCurCyl(false), dskController.getCurCyl(true))
-                    >= (MENU_STR_LEN + 1))
+            if (dskEnableDriveB)
             {
-                label[MENU_STR_LEN] = 0;
+                snprintf(dskLabel, (MENU_STR_LEN + 1), "\x17 %s A: %d B: %d",
+                    (dskController.isMotorOn() ? "[*]" : "[o]"),
+                    dskController.getCurCyl(false), dskController.getCurCyl(true));
+            } else {
+                snprintf(dskLabel, (MENU_STR_LEN + 1), "\x17 %s A: %d",
+                    (dskController.isMotorOn() ? "[*]" : "[o]"),
+                    dskController.getCurCyl(false));
             }
-        } else if (snprintf(label, (MENU_STR_LEN + 1), " > \x17 %s A: %d",
-            (dskController.isMotorOn() ? "[*]" : "[o]"), dskController.getCurCyl(false))
-                >= (MENU_STR_LEN + 1))
+        } else {
+            dskLabel[0] = 0;
+        }
+        if (mdrCartridge.isMounted())
+        {
+            uint8_t fileSector;
+            if (mdrCartridge.getCurrentFileSector(&fileSector))
+            {
+                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s %u: %u",
+                    (mdrCartridge.isMotorOn() ? "[*]" : "[o]"),
+                    mdrDrive, fileSector);
+            } else {
+                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s %u",
+                    (mdrCartridge.isMotorOn() ? "[*]" : "[o]"),
+                    mdrDrive);
+            }
+        } else {
+            mdrLabel[MENU_STR_LEN] = 0;
+        }
+        if (snprintf(label, (MENU_STR_LEN + 1), " >%s%s", dskLabel, mdrLabel)
+            >= (MENU_STR_LEN + 1))
         {
             label[MENU_STR_LEN] = 0;
         }

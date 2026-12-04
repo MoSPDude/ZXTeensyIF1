@@ -115,6 +115,29 @@ class MdrZXTeensy
             return ((cartridgeState & driveSelected & 0xFF) != 0);
         }
 
+        inline bool isMotorOn() const
+        {
+            return isSelected(cartridgeState);
+        }
+
+        inline bool getCurrentFileSector(uint8_t* fileSector) const
+        {
+            uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
+            uint8_t firstSector = fileSectorIndex;
+            if ((fileSector == 0) || (firstSector == NO_SECTOR) ||
+                (slot >= bufferSectors))
+            {
+                return false;
+            }
+            uint16_t sector = (uint16_t)firstSector + slot;
+            if (sector >= numSectors)
+            {
+                sector -= numSectors;
+            }
+            *fileSector = (uint8_t)sector;
+            return true;
+        }
+
         inline uint8_t readData() __attribute__((always_inline))
         {
             uint8_t data = 0xFF;

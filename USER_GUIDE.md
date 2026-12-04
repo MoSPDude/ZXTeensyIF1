@@ -159,10 +159,8 @@ drive. In-game mounting requires the FDC and the selected drive to be enabled.
 
 ### Using a virtual Microdrive cartridge
 
-Select an existing `.mdr` image, then choose **Mount in Microdrive 1** through
-**Mount in Microdrive 8**. This mounts the image without resetting the Spectrum,
-enables Interface 1 and disables DivMMC. One virtual cartridge can be mounted
-at a time.
+Select an existing `.mdr` image, then choose **Mount in Microdrive "m";1** through
+**Mount in Microdrive "m";8**. One virtual cartridge can be mounted at a time.
 
 ![Virtual Microdrive drive selector](Images/browser-mount-mdr.png)
 
@@ -170,8 +168,8 @@ Use the normal Interface 1 commands, such as `CAT 1`, `SAVE *"m";1;"name"`,
 `LOAD *"m";1;"name"` and `FORMAT "m";1;"label"`, substituting the selected drive
 number. Writes and formatting update the mounted image on the SD card.
 
-If you select a Microdrive number that exists, then the external drive motor
-will run whilst the virtual drive is being accessed.
+If you select a Microdrive number that physically exists, then the external
+drive motor will run whilst the virtual drive is being accessed.
 
 ## Loading a system ROM
 
