@@ -1,4 +1,4 @@
-"""Preview/apply the USBHost_t36 fixes needed by HDMI output.
+"""Preview/apply the USBHost_t36 fixes used by ZXTeensyIF1.
 
 By default, use the library bundled with the newest installed Teensy core.
 Run with --apply to update the installed library, or --check to verify it.
@@ -35,7 +35,7 @@ def function_span(source, signature):
     return start, end
 
 
-def patch_timers(source):
+def patch_ehci(source):
     for name, arguments in (("start", "uint32_t microseconds"), ("stop", "")):
         start, end = function_span(source, "void USBDriverTimer::%s(%s)" % (name, arguments))
         body = source[start:end]
@@ -55,6 +55,16 @@ def patch_timers(source):
         if "__disable_irq" in body or "__enable_irq" in body:
             raise ValueError("Global interrupt masking remains in USBDriverTimer::" + name)
         source = source[:start] + body + source[end:]
+    original = "static uint32_t periodictable[PERIODIC_LIST_SIZE] __attribute__ ((aligned(4096), used));"
+    replacement = ("// NOTE: Let the linker place this table independently of LTO's shared .bss.\n"
+                   "static uint32_t periodictable[PERIODIC_LIST_SIZE]\n"
+                   "    __attribute__ ((aligned(4096), used, section(\".bss.usb_periodictable\")));")
+    if original in source:
+        if source.count(original) != 1:
+            raise ValueError("Unexpected USBHost periodic schedule declaration")
+        source = source.replace(original, replacement)
+    elif replacement not in source:
+        raise ValueError("Unrecognised USBHost periodic schedule declaration")
     return source
 
 
@@ -86,7 +96,7 @@ def main():
     print("USBHost_t36 library: " + str(library))
     changes = []
     # Validate both files before writing either of them.
-    for name, patch in (("ehci.cpp", patch_timers), ("serial.cpp", patch_serial)):
+    for name, patch in (("ehci.cpp", patch_ehci), ("serial.cpp", patch_serial)):
         path = library / name
         original = path.read_bytes()
         source = original.decode("utf-8").replace("\r\n", "\n")
@@ -99,8 +109,8 @@ def main():
                                                  fromfile=str(path), tofile=str(path))), end="")
     if args.check:
         if changes:
-            parser.exit(1, "USBHost_t36 HDMI fixes are missing: " + ", ".join(p.name for p, _, _ in changes) + "\n")
-        print("USBHost_t36 HDMI fixes verified.")
+            parser.exit(1, "USBHost_t36 ZXTeensyIF1 fixes are missing: " + ", ".join(p.name for p, _, _ in changes) + "\n")
+        print("USBHost_t36 ZXTeensyIF1 fixes verified.")
     elif args.apply:
         for path, original, updated in changes:
             backup = path.with_name(path.name + ".zxteensy-hdmi.bak")
@@ -111,7 +121,7 @@ def main():
     elif changes:
         print("Preview only. Run again with --apply to update the installed library.")
     else:
-        print("USBHost_t36 HDMI fixes are already applied.")
+        print("USBHost_t36 ZXTeensyIF1 fixes are already applied.")
 
 
 if __name__ == "__main__":
