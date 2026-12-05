@@ -23,14 +23,16 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
     * NMI button and soft ROM
 * ZX Interface 2 ROM cartridge emulation
     * It does not emulate the Joystick ports
-* ZXC2 and ZXC3 with Flash ROM cartridge emulation
+* ZXC2 and ZXC3 Flash ROM cartridge emulation
     * Implements ZXC2 ROM banking
     * Implements ZXC3 ROM banking with 128KB Flash ROM
     * Implements SPECTRA shadow ROM support
         * The ROM file needs to be named as "SPECTRA_\*.bin"
-* Dandanator Mini with Flash ROM cartridge emulation
+        * The cartridge is banked in using the ZX Interface 1 banking scheme
+* Dandanator Mini cartridge emulation
     * Implements slow pulsed banking, and fast command banking
-    * Can load individual MLD files, or full 512KB generated ROM images
+    * Can load individual MLD files, or full 512KB generated Flash ROM images
+    * Flash writes will overwrite the original MLD file with a full 512KB image
 * ESP-01S module via TX8/RX8
     * Requires the 9V power rail for the 3.3V regulator
     * Available on ports 0x143B (5179) for RX and 0x133B (4923) for TX
@@ -229,7 +231,6 @@ I started using it in July 2026, and since then it has helped,
     * GENIE128.ROM (MD5SUM: b942f2e658d15da9747791a15a9a110d)
         * Genie 128K disassembler Multiface 128 RAM image
     * ESXMMC.BIN (MD5SUM: fa50b0258e52b8d72bd83cc2fb6e1013)
-    * SPECTRA_IF1_ED2_ME_ROM_Formatted.bin (MD5SUM: 052ad91ee822604960e8ca8d32a3ddb9)
     * IF1.ROM (Optional)
     * VTX.ROM (MD5SUM: 12a62cb7ea7383f109c2711dfca99f5e)
     * LPRINT32.ROM (MD5SUM: e85f4ccb4cc80aaa81cceffb3e064bf7)
@@ -308,6 +309,12 @@ I have been using BOW Commander v1.6 from https://shrek128.itch.io/bow-commander
 to copy files from the real SD card to the HDF image - mount the SD card as DivMMC
 sda, mount the HDF image as DivMMC sdb, boot Esxdos from the SD card, and load BOW.TAP.
 
+Use Copier from [http://www.fruitcake.plus.com](http://www.fruitcake.plus.com/Sinclair/Interface2/Cartridges/Interface2_RC_New_Microdrive_Emulator.htm)
+(in Z80 snapshot format) to copy between real and the virtual Microdrives. You can also
+use the virtual (and real) Microdrives with the SPECTRA version of the Microdrive
+Emulator ROM cartridge (SPECTRA_IF1_ED2_ME_ROM_Formatted.bin) from that page, as
+a ZXC3 Flash cartridge.
+
 ## Firmware
 
 * Teensy 4.1
@@ -356,8 +363,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:190416, data:137092, headers:8360   free for files:7790596
-   RAM1: variables:307232, code:186088, padding:10520   free for local variables:20448
+  FLASH: code:190368, data:137092, headers:8408   free for files:7790596
+   RAM1: variables:307232, code:186040, padding:10568   free for local variables:20448
    RAM2: variables:494464  free for malloc/new:29824
 ```
 

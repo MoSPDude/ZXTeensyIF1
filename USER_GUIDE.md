@@ -126,6 +126,9 @@ available.
 For `.rom` and `.bin` files, the shorter cartridge menu lets you choose a ROM
 cartridge, ZXC2 cartridge, ZXC3 Flash cartridge, or Dandanator cartridge.
 
+If the ZXC2 or ZXC3 cartridge file name begins with "SPECTRA_" then it will be
+enabled as a ZX Interface 1 banking scheme shadow ROM.
+
 ![ROM cartridge type selector](Images/browser-open-rom.png)
 
 When browsing in-game with Multiface 128 available, **Load into Multiface 128
@@ -159,8 +162,8 @@ drive. In-game mounting requires the FDC and the selected drive to be enabled.
 
 ### Using a virtual Microdrive cartridge
 
-Select an existing `.mdr` image, then choose **Mount in Microdrive "m";1** through
-**Mount in Microdrive "m";8**. One virtual cartridge can be mounted at a time.
+Select an existing `.mdr` image, then choose **Mount as Microdrive "m";1** through
+**Mount as Microdrive "m";8**. One virtual cartridge can be mounted at a time.
 
 ![Virtual Microdrive drive selector](Images/browser-mount-mdr.png)
 
@@ -170,6 +173,10 @@ number. Writes and formatting update the mounted image on the SD card.
 
 If you select a Microdrive number that physically exists, then the external
 drive motor will run whilst the virtual drive is being accessed.
+
+The mounted image's eject entry is labelled with its drive number, such as
+**"m";1**, in **Edit Configuration** and the In-Game Menu. The In-Game Menu also
+shows its motor and sector status; see [Reading the status lines](#reading-the-status-lines).
 
 ## Loading a system ROM
 
@@ -327,7 +334,7 @@ Other actions include:
 ### Reading the status lines
 
 The status lines show ROM and RAM banking, disk activity, temperature and time.
-For example, the screenshot shows `ROM: 0imd----- RAM: 0`.
+For example, the screenshot shows `ROM: 0imd--z-- RAM: 0`.
 
 The first character after **ROM:** identifies the selected system soft ROM bank
 (`0` to `3`), or **-** when none is reported. The remaining characters describe
@@ -362,6 +369,9 @@ Additional lines appear for the peripherals in use:
   is enabled.
 - **Floppy disk icon:** **[*]** means the motor is on; **[o]** means it is off.
   The numbers beside **A:** and **B:** are the drives' current track (cylinders).
+- **Microdrive icon:** **[*]** means the motor is on; **[o]** means it is off.
+  **"m";1** identifies the selected drive (1 to 8). The next number is the current
+  sector position in the `.mdr` image.
 - **degC:** the Teensy's temperature, followed by the RTC date and time when
   available.
 
