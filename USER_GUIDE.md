@@ -299,7 +299,8 @@ Choose **HTTP Server** from the Main Menu.
 Keep the HTTP Server screen open while using WiFi file access. **Back and Stop
 Server** stops the server before returning to the Main Menu. During operations,
 the screen periodically shows the current path, item count and bytes transferred.
-A long path keeps its filename ending, with **<** marking omitted text at the start.
+Long paths wrap across multiple lines so the complete filename remains visible,
+with a file-type icon on the first line.
 The menu pauses while the server shuts down, then returns to the Main Menu.
 Stopping an active copy removes its partial destination before shutdown finishes.
 
