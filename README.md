@@ -46,6 +46,9 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
 * USB mouse and gamepad Kempston interface
     * Not wired to the board - use a small lead that exits the case
     * eg. StarTech.com "6in USB 2.0 Cable - USB A Female to USB Motherboard 4 Pin Header F/F"
+* USB drive file manager in the main menu
+    * Open "Manage SD card", below "Edit Configuration"
+    * Copies, moves and deletes files or complete directories between SD and USB drive
 * HDMI output via Raspberry Pi Pico 2 over USB Serial
     * Sends ULA, ULAplus, Timex-video, and AY bus writes to the `Pico2Hdmi` firmware
         * Pico ULA and AY emulation from https://github.com/fruit-bat/pico-zxspectrum
@@ -212,6 +215,7 @@ I started using it in July 2026, and since then it has helped,
     * HDMI over USB Serial was triggering my ZX Spectrum 128K crashes with the DivMMC...
 * USB periodictable alignment freeing 4KB of RAM1, though the table is 128 bytes!
 * Virtual Microdrive supporting code
+* File Manager, refactored from WebDAV and File Browser support
 
 ## Construction
 
@@ -250,9 +254,10 @@ I started using it in July 2026, and since then it has helped,
 ## Using the Menu ROM
 
 See the [Menu ROM User Guide](USER_GUIDE.md) for illustrated instructions on
-loading files, configuring peripherals, and using the in-game menus.
+loading files, managing SD card and USB drive contents, configuring peripherals,
+updating firmware, and using the in-game menus.
 
-![image](./Images/menu-261124.png "Menu 20261127")
+![Main Menu](Images/main.png)
 
 Inside the Menu ROM you can,
 
@@ -262,7 +267,7 @@ Inside the Menu ROM you can,
     * Selecting known file extensions will either load or ask to mount
     * Selecting unknown file extensions will ask for an action
     * From the in-game browser, select a POK file and tick one or more trainers
-      before selecting "Apply selected trainers"
+      before selecting "Apply Selected POKEs"
 * Browse the system Soft ROMs in the "ROMS/" directory to load, or set as Soft ROM
     * Double selecting a system Soft ROM will immediately reset into it
 * Select a saved configuration to load
@@ -273,6 +278,14 @@ Inside the Menu ROM you can,
     * Set to fetch time over the WiFI, and set the timezone
     * Load the RTC Setup or WiFi Network Manager snapshots
 * Start or stop the HTTP server to transfer files over WiFi
+* Copy, move or delete SD card and USB drive files with "Manage SD card"
+* Update the firmware from the "About ZXTeensyIF1" page
+    * Appears when `ZXTEENSY.HEX` is in the root of the SD card
+
+### Managing SD card and USB files
+
+See [Managing SD and USB files](USER_GUIDE.md#managing-sd-and-usb-files) for
+screenshots and details.
 
 ### Preparing the SD Card
 
@@ -319,8 +332,11 @@ a ZXC3 Flash cartridge.
 
 * Teensy 4.1
     * On PC, use Teensyloader to flash `ZXTEENSY.hex` to a new Teensy 4.1
-    * On ZXTeensyIF1, copy `ZXTEENSY.hex` to the SD card, then updates
-      can be done from the About menu screen
+    * On ZXTeensyIF1, copy `ZXTEENSY.hex` to the root of the SD card, then open
+      **About ZXTeensyIF1** from the Main Menu and select **Update Firmware and Reset**
+      on the first page. The option appears only while the update file is present.
+      Keep the power on until the update finishes and the Spectrum resets.
+      See [Updating the firmware](USER_GUIDE.md#updating-the-firmware).
 * Pico 2 for HDMI A/V output
     * On PC, hold BOOTSEL and connect the Pico 2, then copy `Pico2Hdmi/Pico2Hdmi.ino.uf2` to the "RP2350" drive
     * On ZXTeensyIF1, copy `Pico2Hdmi.ino.uf2` to the SD card, then hold
@@ -329,14 +345,14 @@ a ZXC3 Flash cartridge.
 ### Build information
 
 The committed `ZXTEENSY.hex` and `Pico2Hdmi/Pico2Hdmi.ino.uf2` were built with
-`--clean` on 5th December 2026 using Arduino CLI 1.2.0 and these board packages:
+`--clean` on 6th December 2026 using Arduino CLI 1.2.0 and these board packages:
 
 | Firmware | Board package | Version | GCC version |
 | --- | --- | --- | --- |
 | ZXTeensyIF1 | Teensy (`teensy:avr`) | 1.62.0 | 15.2.1 |
 | Pico2Hdmi | Earle Philhower's Arduino-Pico (`rp2040:rp2040`) | 6.4.0 | 16.1.0 |
 
-The Teensy image contains firmware version `20261205`, with `HDMI_CDC_OUTPUT`
+The Teensy image contains firmware version `20261206`, with `HDMI_CDC_OUTPUT`
 and `HDMI_CDC_ULA_128K` enabled for 128K ULA timing.
 
 Arduino selected the following library versions for those builds:
@@ -365,8 +381,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:191776, data:137092, headers:9048   free for files:7788548
-   RAM1: variables:307296, code:187448, padding:9160   free for local variables:20384
+  FLASH: code:205096, data:138724, headers:8432   free for files:7774212
+   RAM1: variables:310816, code:193672, padding:2936   free for local variables:16864
    RAM2: variables:495040  free for malloc/new:29248
 ```
 

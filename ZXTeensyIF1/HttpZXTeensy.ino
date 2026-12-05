@@ -50,7 +50,7 @@ static const size_t HTTP_COPY_BLOCK_SIZE = 4096;
 enum http_job_phase_t {
     HTTP_JOB_IDLE,
     HTTP_JOB_WALK,
-    HTTP_JOB_COPY_FILE,
+    HTTP_JOB_FILES,
     HTTP_JOB_DOWNLOAD,
     HTTP_JOB_HTML_BODY,
     HTTP_JOB_DAV_ROOT,
@@ -60,10 +60,6 @@ enum http_job_phase_t {
 };
 
 enum http_walk_action_t {
-    HTTP_WALK_COPY,
-    HTTP_WALK_DELETE,
-    HTTP_WALK_REPLACE,
-    HTTP_WALK_ROLLBACK,
     HTTP_WALK_DAV,
     HTTP_WALK_HTML
 };
@@ -118,10 +114,11 @@ size_t httpGetBytesTransferred = 0;
 uint32_t httpLockTokenCounter = 0;
 
 // Keep the persistent filesystem handles out of the RAM1 stack budget.
-DMAMEM HttpTreeZXTeensy httpTree;
-DMAMEM FsFile httpCopyFile;
+DMAMEM FileOperationsZXTeensy fileOperations;
+#define httpTree fileOperations.tree
+#define httpCopyFile fileOperations.output
 http_job_phase_t httpJobPhase = HTTP_JOB_IDLE;
-http_walk_action_t httpWalkAction = HTTP_WALK_COPY;
+http_walk_action_t httpWalkAction = HTTP_WALK_HTML;
 http_action_t httpJobAction = HTTP_ACTION_UNKNOWN;
 bool httpJobFailed = false;
 bool httpJobAborted = false;
@@ -1485,7 +1482,7 @@ void httpRefreshLiveStatus()
             const char* result = httpJobPhase != HTTP_JOB_IDLE ? "" :
                 httpJobAborted ? " Stopped" : httpJobFailed ? " Failed" : " Done";
             snprintf(httpOperationStatus, sizeof(httpOperationStatus),
-                " > %s%s %lu items %s", operation, result,
+                " > %s%s #%lu %s", operation, result,
                 (unsigned long)httpWorkspace.entries, kilobytes);
         } else if (httpAction == HTTP_ACTION_PUT)
         {
@@ -1519,21 +1516,14 @@ void httpBeginJob()
 
 void httpJobError()
 {
-    httpTree.close();
-    httpCopyFile.close();
-    httpJobFailed = true;
-    // Release the source walk before reusing its paths for rollback.
-    if ((httpJobAction == HTTP_ACTION_COPY) &&
-        (httpWalkAction == HTTP_WALK_COPY) &&
-        SD.exists(httpWorkspace.destinationRoot) &&
-        httpTree.begin(&httpWorkspace.tree, &SD.sdfs,
-            httpWorkspace.destinationRoot, -1))
+    if (httpJobPhase == HTTP_JOB_FILES)
     {
-        httpWalkAction = HTTP_WALK_ROLLBACK;
-        httpJobPhase = HTTP_JOB_WALK;
+        fileOperations.fail(httpWorkspace);
     } else {
+        fileOperations.close();
         httpJobPhase = httpJobStreamed ? HTTP_JOB_FINISH : HTTP_JOB_RESULT;
     }
+    httpJobFailed = true;
     httpProgressDirty = true;
 }
 
@@ -1546,8 +1536,10 @@ void httpAbortJob()
             httpTxPhase = HTTP_TX_IDLE;
         }
         httpJobAborted = true;
-        if (httpWalkAction != HTTP_WALK_ROLLBACK)
+        if (httpJobPhase == HTTP_JOB_FILES)
         {
+            fileOperations.cancel(httpWorkspace);
+        } else {
             httpJobError();
         }
     }
@@ -1555,27 +1547,10 @@ void httpAbortJob()
 
 void httpStartCopyMove()
 {
-    httpWorkspace.entries = 0;
-    httpWalkAction = HTTP_WALK_COPY;
-    if (httpJobAction == HTTP_ACTION_MOVE)
-    {
-        httpJobFailed = !SD.rename(httpURLPath, httpWorkspace.destinationRoot);
-        httpJobPhase = HTTP_JOB_RESULT;
-    } else if (httpTree.begin(&httpWorkspace.tree, &SD.sdfs,
-        httpURLPath, httpJobDepth))
-    {
-        httpJobPhase = HTTP_JOB_WALK;
-    } else {
-        httpJobError();
-    }
-}
-
-bool httpSetCopyDestination()
-{
-    int length = snprintf(httpWorkspace.destinationPath, MAX_PATH, "%s%s",
-        httpWorkspace.destinationRoot,
-        httpWorkspace.tree.path + httpWorkspace.tree.rootLength);
-    return (length > 0) && (length < MAX_PATH);
+    fileOperations.begin(httpWorkspace, &SD.sdfs, httpURLPath, &SD.sdfs,
+        httpJobAction == HTTP_ACTION_MOVE ? FILE_MOVE : FILE_COPY,
+        httpJobDepth, !httpJobCreated);
+    httpJobPhase = HTTP_JOB_FILES;
 }
 
 void httpServiceWalk()
@@ -1584,25 +1559,7 @@ void httpServiceWalk()
     if (event == HTTP_TREE_ENTRY)
     {
         httpProgressDirty = true;
-        if (httpWalkAction == HTTP_WALK_COPY)
-        {
-            if (!httpSetCopyDestination())
-            {
-                httpJobError();
-            } else if (httpTree.entry.isDirectory())
-            {
-                if (!SD.mkdir(httpWorkspace.destinationPath))
-                {
-                    httpJobError();
-                }
-            } else if (httpCopyFile.open(&SD.sdfs,
-                httpWorkspace.destinationPath, O_WRONLY | O_CREAT | O_TRUNC))
-            {
-                httpJobPhase = HTTP_JOB_COPY_FILE;
-            } else {
-                httpJobError();
-            }
-        } else if ((httpWalkAction == HTTP_WALK_DAV) &&
+        if ((httpWalkAction == HTTP_WALK_DAV) &&
             (httpWorkspace.tree.level > 0))
         {
             httpResponseBegin();
@@ -1629,30 +1586,9 @@ void httpServiceWalk()
                 httpJobError();
             }
         }
-    } else if (event == HTTP_TREE_EXIT)
-    {
-        if ((httpWalkAction == HTTP_WALK_DELETE) ||
-            (httpWalkAction == HTTP_WALK_REPLACE) ||
-            (httpWalkAction == HTTP_WALK_ROLLBACK))
-        {
-            bool removed = httpTree.removeEntry();
-            if (!removed)
-            {
-                httpJobError();
-            } else {
-                ++httpWorkspace.entries;
-            }
-        } else if (httpWalkAction == HTTP_WALK_COPY)
-        {
-            ++httpWorkspace.entries;
-        }
-        httpProgressDirty = true;
     } else if (event == HTTP_TREE_DONE)
     {
-        if (httpWalkAction == HTTP_WALK_REPLACE)
-        {
-            httpStartCopyMove();
-        } else if (httpWalkAction == HTTP_WALK_DAV)
+        if (httpWalkAction == HTTP_WALK_DAV)
         {
             httpJobPhase = HTTP_JOB_DAV_END;
         } else if (httpWalkAction == HTTP_WALK_HTML)
@@ -1691,24 +1627,14 @@ void httpServiceJob()
             case HTTP_JOB_WALK :
                 httpServiceWalk();
                 break;
-            case HTTP_JOB_COPY_FILE :
-                if (httpTree.entry.available64() > 0)
+            case HTTP_JOB_FILES :
+                fileOperations.step(httpWorkspace, httpPacketBuffer, HTTP_COPY_BLOCK_SIZE);
+                httpJobFailed = httpWorkspace.failed;
+                httpJobAborted = httpJobAborted || httpWorkspace.aborted;
+                httpProgressDirty = true;
+                if (httpWorkspace.phase == FILE_DONE)
                 {
-                    int count = httpTree.entry.read(httpPacketBuffer, HTTP_COPY_BLOCK_SIZE);
-                    if ((count > 0) &&
-                        (httpCopyFile.write(httpPacketBuffer, count) == (size_t)count))
-                    {
-                        httpWorkspace.bytes += count;
-                        httpProgressDirty = true;
-                    } else {
-                        httpJobError();
-                    }
-                } else if (httpTree.entry.getError() || !httpCopyFile.sync())
-                {
-                    httpJobError();
-                } else {
-                    httpCopyFile.close();
-                    httpJobPhase = HTTP_JOB_WALK;
+                    httpJobPhase = HTTP_JOB_RESULT;
                 }
                 break;
             case HTTP_JOB_DOWNLOAD :
@@ -1833,16 +1759,7 @@ void httpPerformCopyMove(bool move)
             strcpy(httpWorkspace.destinationRoot, destination);
             httpJobCreated = !destinationExists;
             httpJobDepth = ((depthValue != 0) && (*depthValue == '0')) ? 0 : -1;
-            if (destinationExists)
-            {
-                httpWalkAction = HTTP_WALK_REPLACE;
-                if (!httpTree.begin(&httpWorkspace.tree, &SD.sdfs, destination, -1))
-                {
-                    httpJobError();
-                }
-            } else {
-                httpStartCopyMove();
-            }
+            httpStartCopyMove();
         }
     }
     if (httpJobPhase == HTTP_JOB_IDLE)
@@ -1874,11 +1791,8 @@ void httpPerformDelete()
         httpFinishConnection();
     } else {
         httpBeginJob();
-        httpWalkAction = HTTP_WALK_DELETE;
-        if (!httpTree.begin(&httpWorkspace.tree, &SD.sdfs, httpURLPath, -1))
-        {
-            httpJobError();
-        }
+        fileOperations.begin(httpWorkspace, &SD.sdfs, httpURLPath, &SD.sdfs, FILE_DELETE);
+        httpJobPhase = HTTP_JOB_FILES;
     }
 }
 

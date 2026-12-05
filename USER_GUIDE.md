@@ -10,6 +10,7 @@ peripherals connected to your ZXTeensyIF1.
 - [Opening and navigating the menu](#opening-and-navigating-the-menu)
 - [Main Menu](#main-menu)
 - [Browsing the SD card](#browsing-the-sd-card)
+- [Managing SD and USB files](#managing-sd-and-usb-files)
 - [Loading a system ROM](#loading-a-system-rom)
 - [Loading a saved configuration](#loading-a-saved-configuration)
 - [Editing the configuration](#editing-the-configuration)
@@ -20,6 +21,7 @@ peripherals connected to your ZXTeensyIF1.
 - [Browsing a tape](#browsing-a-tape)
 - [Applying POK trainers](#applying-pok-trainers)
 - [About and diagnostics](#about-and-diagnostics)
+- [Updating the firmware](#updating-the-firmware)
 
 ## Opening and navigating the menu
 
@@ -62,17 +64,12 @@ program.
 | **HTTP Server** | Starts or stops WiFi access to files on the SD card. |
 | **Load Configuration** | Loads a named configuration from `ZXTEENSY/CONFIGS`. |
 | **Edit Configuration** | Changes the boot options and enabled peripherals. |
+| **Manage SD card** | Copies, moves or deletes files and directories on the SD card and a connected USB drive. |
 | **Disable and Reset** | Temporarily disables the ZXTeensyIF1 and resets the Spectrum. |
-| **About ZXTeensyIF1** | Displays the firmware version and credits. |
+| **About ZXTeensyIF1** | Displays the firmware version and credits, and offers firmware updates when an update file is present. |
 
 Temperature and clock information appear towards the bottom. **View debug log**
 appears when debug log information is available.
-
-### Updating the firmware
-
-**Update Firmware and Reset** appears when `ZXTEENSY.HEX` is present in the root
-of the SD card. Select it to install the update, then allow the Spectrum to
-reset. The update takes about a minute; keep the power on until it finishes.
 
 ## Browsing the SD card
 
@@ -177,6 +174,82 @@ drive motor will run whilst the virtual drive is being accessed.
 The mounted image's eject entry is labelled with its drive number, such as
 **"m";1**, in **Edit Configuration** and the In-Game Menu. The In-Game Menu also
 shows its motor and sector status; see [Reading the status lines](#reading-the-status-lines).
+
+## Managing SD and USB files
+
+Choose **Manage SD card**, below **Edit Configuration** in the Main Menu.
+This opens a file manager for the SD card and a connected USB drive.
+
+![Manage SD card file browser with a USB drive connected](Images/file-manager.png)
+
+The **SD card** and **USB drive** entries at the top switch between the two
+filesystems. A tick marks the selected one; **USB drive** appears only while a
+drive is connected. Each filesystem remembers its current directory while the
+file manager is open.
+
+Select a directory to enter it, **..** to go up, or **.** to open actions for the
+current directory. Selecting a file opens its actions. Choose **Back** to return
+to the Main Menu.
+
+Use left and right to move through up to 12 pages within the current batch.
+**Next Pages** and **Previous Pages** load the next or previous batch, matching
+the normal file browser.
+
+### Copying or moving files
+
+1. Select a file, or enter a directory and select **.** to act on that directory.
+2. Choose **Copy** or **Move**.
+
+![File management actions for a selected file](Images/file-actions.png)
+
+3. Browse to the destination directory. Select **SD card** or **USB drive** to
+   switch filesystems if needed.
+4. Select **. (Action Here)** in the destination directory.
+
+![Choosing a destination on the USB drive](Images/file-destination.png)
+
+5. Choose **Copy Here** or **Move Here** to start. The source path is shown
+   beneath the action; the header shows the destination directory.
+
+![Confirming a copy to the destination directory](Images/file-paste.png)
+
+Directories include all their contents. An existing destination with the same
+name is reported without replacing it. Volume roots cannot be copied, moved or
+deleted, and a directory cannot be copied or moved inside itself.
+
+A move between filesystems copies the complete selection before deleting the
+source; a move within one filesystem renames it. To abandon a pending copy or
+move before starting it, choose **Cancel Action** in the browser.
+
+### Deleting files
+
+Select a file, or enter a directory and select **.**, then choose **Delete**.
+Check the path in the header and choose **Confirm Delete** to start.
+**Cancel Action** returns to the file's actions without deleting it.
+
+![Delete confirmation for a selected file](Images/file-delete.png)
+
+Deleting a directory removes its contents as well.
+
+### Progress and cancellation
+
+The progress menu refreshes while the job runs, showing the transfer direction,
+action, status, item count, kilobytes processed and current path. Long paths
+wrap across multiple lines.
+
+![File copy progress from SD card to USB drive](Images/file-progress.png)
+
+**Cancel Action** stops the job and cleans up an incomplete copy when the
+destination remains connected. **Cleaning up** appears during that cleanup.
+Cancelling deletion leaves any items already removed deleted. A disconnected
+drive stops the job; reconnecting a drive does not resume it.
+
+When the status changes to **Done**, **Stopped** or **Failed**, select **Back**
+or any status line to return to the browser.
+
+File management and the HTTP server run separately and share their work buffers.
+Entering file management stops the HTTP server. The normal **Browse SD card**
+menu continues to provide file loading and mounting actions.
 
 ## Loading a system ROM
 
@@ -480,9 +553,20 @@ included components and project credits.
 ![About ZXTeensyIF1](Images/about-page-1.png)
 
 Use left and right to move through additional credit pages. Press **Enter** on
-an entry to return to the Main Menu.
+a version or credit entry to return to the Main Menu. When an update file is
+present, the first page also offers **Update Firmware and Reset**.
 
 When **View debug log** is available, it shows diagnostic messages and the free
 RAM reading. Press **Enter** on an entry to return to the menu that opened it.
+
+## Updating the firmware
+
+1. Copy `ZXTEENSY.HEX` to the root of the SD card.
+2. From the Main Menu, choose **About ZXTeensyIF1**.
+3. Select **Update Firmware and Reset** on the first About page. This option
+   appears only when the update file is present.
+
+The update takes about a minute. Keep the power on until it finishes and the
+Spectrum resets.
 
 [Return to the README](README.md#using-the-menu-rom)

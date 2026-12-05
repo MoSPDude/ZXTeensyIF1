@@ -15,7 +15,7 @@
 #include "MdrZXTeensy.h"
 #include "PrinterZXTeensy.h"
 #include "DefinesZXTeensy.h"
-#include "HttpTreeZXTeensy.h"
+#include "FileOperationsZXTeensy.h"
 
 extern "C" volatile uint32_t systick_millis_count;
 extern "C" uint32_t set_arm_clock(uint32_t frequency);
@@ -48,6 +48,8 @@ typedef enum {
     MENU_ACTION_BROWSER_LOAD_TZX,
     MENU_ACTION_BROWSER_LOAD_MF128,
     MENU_ACTION_BROWSER_OPEN_POK,
+    MENU_ACTION_FILE_MANAGER,
+    MENU_ACTION_FILE_OPEN,
     MENU_ACTION_MOUNT_SD_SDA,
     MENU_ACTION_MOUNT_SD_SDB,
     MENU_ACTION_BROWSER_MOUNT_SDA,
@@ -352,6 +354,9 @@ typedef union {
     browser_sort_entry_t sortEntries[BROWSER_SORT_ENTRY_LIMIT];
     http_workspace_t http;
 } menu_scratch_storage_t;
+
+static_assert(sizeof(http_workspace_t) <= sizeof(browser_sort_entry_t) * BROWSER_SORT_ENTRY_LIMIT,
+    "File jobs must fit the existing browser scratch allocation");
 
 DMAMEM menu_scratch_storage_t menuScratchStorage;
 
@@ -679,6 +684,7 @@ volatile uint8_t mouseBtn = 0;
 volatile bool joystickPresent = false;
 volatile uint8_t joystickData = 0;
 volatile bool usbFsInserted = false;
+uint32_t usbFsGeneration = 0;
 
 // Tape player
 TzxPlayerZXTeensy tzxPlayer;
@@ -2918,6 +2924,7 @@ void handleHardStateReset()
 
 void handleStateReset()
 {
+    menuStorageClose();
     // Clear any pending NMI
     nmiPending = false;
     nmiRomTarget = ROM_ROM0;
@@ -3338,6 +3345,7 @@ FASTRUN void loop()
 
     // Run HTTP server actions
     httpOnTick();
+    menuStorageOnTick();
 }
 
 FASTRUN void subLoop()
@@ -3816,32 +3824,24 @@ FASTRUN void loop()
                 joystickPresent = true;
                 usbJoystick.joystickDataClear();
             }
-            if (usbFs)
+        }
+        // Storage stays available independently of Kempston input settings.
+        // Count the driver's connection changes even when removal and insertion
+        // occur between polls, so a job cannot continue on replacement media.
+        if (usbFs.stateChanged() || ((bool)usbFs != usbFsInserted))
+        {
+            usbFs.stateChanged(0);
+            usbFsInserted = (bool)usbFs;
+            ++usbFsGeneration;
+            if (IS_ROM_PAGED(ROM_MENU))
             {
-                if (!usbFsInserted)
+                // Update the Pico in BOOTSEL mode without competing with file jobs.
+                if (usbFs && !menuStorageIsActive() &&
+                    (usbFs.idVendor() == 0x2E8A) && (usbFs.idProduct() == 0x000F))
                 {
-                    usbFsInserted = true;
-
-                    // Detect the Pico2 in BOOTSEL mode using USB IDs, instead of the
-                    // volume label, as getVolumeLabel returns false due to ARCHIVE
-                    // attribute
-                    if (IS_ROM_PAGED(ROM_MENU))
-                    {
-                        if ((usbFs.idVendor() == 0x2E8A) &&
-                            (usbFs.idProduct() == 0x000F))
-                        {
-                            usbPicoUpdate();
-                        }
-                        menuRedraw = true;
-                    }
+                    usbPicoUpdate();
                 }
-            } else if (usbFsInserted)
-            {
-                usbFsInserted = false;
-                if (IS_ROM_PAGED(ROM_MENU))
-                {
-                    menuRedraw = true;
-                }
+                menuRedraw = true;
             }
         }
     }

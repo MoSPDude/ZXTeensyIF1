@@ -67,6 +67,9 @@ typedef enum {
     MENU_TYPE_BROWSER,
     MENU_TYPE_BROWSER_EXPAND,
     MENU_TYPE_BROWSER_OPEN,
+    MENU_TYPE_FILE_ACTIONS,
+    MENU_TYPE_FILE_DELETE,
+    MENU_TYPE_FILE_PROGRESS,
     MENU_TYPE_BROWSER_OPEN_ROM,
     MENU_TYPE_BROWSER_MOUNT_HDF,
     MENU_TYPE_BROWSER_MOUNT_DSK,
@@ -118,6 +121,7 @@ typedef enum {
     SETTING_ACTION_IN_GAME_TOGGLE_PRINTER,
     SETTING_ACTION_TOGGLE_HDMI_TIMEX,
     SETTING_ACTION_UNLOCK_DRIVES,
+    SETTING_ACTION_OPEN_FILE_MANAGER,
     SETTING_ACTION_OPEN_ABOUT = 0xF3,
     SETTING_ACTION_OPEN_DEBUG = 0xF4,
     SETTING_ACTION_OPEN_IN_GAME_SETTINGS = 0xF5,
@@ -162,6 +166,30 @@ menu_action_t menuBrowserExpandedAction = MENU_ACTION_TOP_MENU;
 uint8_t menuBrowserExpandedMenuIndex = 0;
 uint8_t menuBrowserExpandedLineCount = 1;
 uint8_t menuBrowserExpandedMenuLine = 0;
+
+enum file_manager_action_t {
+    FM_SD, FM_USB, FM_CURRENT, FM_COPY, FM_MOVE, FM_DELETE,
+    FM_CONFIRM_DELETE, FM_PASTE, FM_BACK, FM_CANCEL, FM_EXIT
+};
+
+typedef struct {
+    char otherPath[MAX_PATH];
+    char browserPath[MAX_PATH];
+    const char* message;
+    uint32_t sourceGeneration;
+    uint32_t generation;
+    uint32_t lastRedraw;
+    file_operation_t pending;
+    bool usb;
+    bool sourceUsb;
+} file_manager_state_t;
+
+bool fileManagerEnabled = false;
+// The main-menu file manager and HTTP server exclusively own these buffers.
+// Keep paths in the existing HTTP header buffer, leaving RAM1 and RAM2 intact.
+#define fileManagerState (*(file_manager_state_t*)httpHeaderBuffer)
+static_assert(sizeof(file_manager_state_t) <= RAM_PAGE_SIZE / 2,
+    "File manager state must fit the HTTP header buffer");
 
 // Menu saved state preview
 uint8_t menuPreviewSlot = 0;
@@ -857,7 +885,7 @@ menu_action_t menuGetBrowserFileAction(const char* filename, bool isDirectory,
         action = MENU_ACTION_BROWSER_OPEN;
     }
 
-    return action;
+    return fileManagerEnabled ? MENU_ACTION_FILE_OPEN : action;
 }
 
 char* menuGenerateTapeBrowser(char* ptr)
@@ -1544,7 +1572,7 @@ void menuResetBrowserPage()
 bool menuSetBrowserExpandedAction(uint32_t fileIndex)
 {
     bool result = false;
-    FsFile directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+    FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
     if (directory)
     {
         if (directory.isDirectory())
@@ -1861,17 +1889,21 @@ browser_page_batch_t menuBatchPreviousBrowserPage(FsFile& directory,
 
 char* menuGenerateBrowser(char* ptr)
 {
-    if (beginSdfsSd())
+    if (fileManagerEnabled)
+    {
+        ptr = menuStorageControls(ptr);
+    }
+    if (fileManagerEnabled ? menuStorageReady(fileManagerState.usb) : beginSdfsSd())
     {
         // Open the directory
         char browserDisplayName[MAX_PATH];
-        FsFile directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+        FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
         if (!directory)
         {
             // If the stored path has gone away, recover to the root browser.
             strcpy(menuBrowserPath, "/");
             menuResetBrowserPage();
-            directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+            directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
         }
 
         // Scan the directory to find the sorted window to render
@@ -1889,6 +1921,13 @@ char* menuGenerateBrowser(char* ptr)
                 renderView = true;
                 ptr = menuInsertBack(MENU_ACTION_BROWSER_CD,
                     BROWSER_PARENT_INDEX, ptr, "..");
+                if (fileManagerEnabled)
+                {
+                    ptr = menuInsertSettingIcon(MENU_ACTION_FILE_MANAGER, FM_CURRENT, ptr,
+                        (fileManagerState.pending != FILE_NONE ?
+                            MENU_STRINGS[STRING_FILE_MANAGER_CURRENT_ACTION] :
+                            MENU_STRINGS[STRING_FILE_MANAGER_CURRENT]), CHAR_DIR);
+                }
                 if (menuBrowserPreviousPage && menuBrowserHasLowerBound)
                 {
                     // Moving backwards collects entries up to the current lower
@@ -1972,7 +2011,7 @@ char* menuGenerateBrowser(char* ptr)
             // Render the file names in the sorted window
             if (renderView && (batch.count > 0))
             {
-                directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+                directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
                 if (directory)
                 {
                     for (uint8_t index = 0; index < batch.count; ++index)
@@ -2010,8 +2049,14 @@ char* menuGenerateBrowser(char* ptr)
                 MENU_STRINGS[STRING_CANCEL]);
         }
     } else {
-        ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr,
-            MENU_STRINGS[STRING_CANCEL]);
+        if (fileManagerEnabled)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+                MENU_STRINGS[STRING_FILE_MANAGER_UNAVAILABLE], 0);
+        } else {
+            ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr,
+                MENU_STRINGS[STRING_CANCEL]);
+        }
     }
     return ptr;
 }
@@ -2447,11 +2492,13 @@ char* menuGenerateMain(char* ptr)
         ptr, MENU_STRINGS[STRING_OPEN_HTTP_SERVER], 0);
     ptr = menuInsertSpacer(ptr);
 
-    // Add settings and HTTP server
+    // Add settings and file manager
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_OPEN_CONFIGS,
         ptr, MENU_STRINGS[STRING_OPEN_CONFIGS], 0);
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_OPEN_SETTINGS,
         ptr, MENU_STRINGS[STRING_OPEN_SETTINGS], 0);
+    ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_OPEN_FILE_MANAGER,
+        ptr, MENU_STRINGS[STRING_OPEN_FILE_MANAGER], 0);
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_DISABLE,
         ptr, MENU_STRINGS[STRING_DISABLE], 0);
 
@@ -2572,6 +2619,12 @@ FLASHMEM __attribute__((noinline)) void menuGenerate()
         case MENU_TYPE_BROWSER_OPEN :
             menuGenerateBrowserHeader();
             textPtr = menuGenerateBrowserOpen(textPtr);
+            break;
+        case MENU_TYPE_FILE_ACTIONS :
+        case MENU_TYPE_FILE_DELETE :
+        case MENU_TYPE_FILE_PROGRESS :
+            menuGenerateBrowserHeader();
+            textPtr = menuStorageMenu(textPtr);
             break;
         case MENU_TYPE_BROWSER_OPEN_ROM :
             menuGenerateBrowserHeader();
@@ -2724,6 +2777,7 @@ bool menuPerformSelection(uint8_t index)
     switch (menuAction)
     {
         case MENU_ACTION_TOP_MENU :
+            menuStorageClose();
             menuCurrent = menuTopMenu;
             break;
         case MENU_ACTION_SETTING :
@@ -2936,6 +2990,9 @@ bool menuPerformSelection(uint8_t index)
                     menuResetBrowserPage();
                     menuCurrent = MENU_TYPE_BROWSER;
                     break;
+                case SETTING_ACTION_OPEN_FILE_MANAGER :
+                    menuStorageBegin();
+                    break;
                 case SETTING_ACTION_OPEN_CONFIGS :
                     menuCurrent = MENU_TYPE_CONFIGS;
                     break;
@@ -3045,8 +3102,18 @@ bool menuPerformSelection(uint8_t index)
             {
                 menuCurrent = MENU_TYPE_BROWSER;
             } else {
+                menuStorageClose();
                 menuCurrent = menuTopMenu;
             }
+            break;
+        case MENU_ACTION_FILE_OPEN :
+            if ((fileManagerState.pending == FILE_NONE) && menuUpdateBrowserPath(entryIndex))
+            {
+                menuCurrent = MENU_TYPE_FILE_ACTIONS;
+            }
+            break;
+        case MENU_ACTION_FILE_MANAGER :
+            menuStorageSelect(entryIndex);
             break;
         case MENU_ACTION_BROWSER_OPEN :
             if (menuUpdateBrowserPath(entryIndex))
@@ -3484,7 +3551,7 @@ void menuUpdateCfgFileName(uint32_t fileIndex)
 void menuStartBrowser()
 {
     bool isDirectory = false;
-    FsFile directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+    FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
     if (directory)
     {
         isDirectory = directory.isDirectory();
@@ -3506,7 +3573,7 @@ void menuStartBrowser()
 bool menuUpdateBrowserPath(uint32_t fileIndex)
 {
     bool resetBrowserStartIndex = false;
-    FsFile directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+    FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
     if (directory)
     {
         bool wasDirectory = directory.isDirectory();

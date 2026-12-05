@@ -34,6 +34,15 @@ typedef struct {
     char destinationPath[MAX_PATH];
     uint64_t bytes;
     uint32_t entries;
+    FsVolume* sourceVolume;
+    FsVolume* destinationVolume;
+    const char* sourcePath;
+    int depth;
+    uint8_t operation;
+    uint8_t phase;
+    bool failed;
+    bool aborted;
+    bool ownsDestination;
 } http_workspace_t;
 
 // Reconstruct each parent's cursor from the completed directory's own index,
