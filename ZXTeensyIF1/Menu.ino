@@ -154,7 +154,6 @@ volatile menu_action_t menuAction;
 // Menu file browser
 static const uint8_t BROWSER_ENTRY_LIMIT = 254;
 static const uint32_t BROWSER_PARENT_INDEX = 0xFFFFFFFFUL;
-static const size_t BROWSER_PIXEL_WIDTH = 247 - (3 * 8);
 // The rainbow starts at pixel 208; reserve a 4-pixel space at each end.
 static const size_t BROWSER_HEADER_PIXEL_WIDTH = 200;
 char menuBrowserPath[MAX_PATH];
@@ -822,31 +821,34 @@ menu_action_t menuGetBrowserFileAction(const char* filename, bool isDirectory,
         {
             *icon = ICON_TYPE_Z80;
             action = MENU_ACTION_BROWSER_LOAD_Z80;
-        } else if (((romArrayPresent & BANK_DIVMMC) != 0) &&
-            ((stricmp(fileext + 1, "img") == 0) ||
-                (stricmp(fileext + 1, "hdf") == 0)))
+        } else if ((stricmp(fileext + 1, "img") == 0) ||
+            (stricmp(fileext + 1, "hdf") == 0))
         {
             *icon = ICON_TYPE_USD;
-            action = MENU_ACTION_BROWSER_OPEN_HDF;
+            action = (((romArrayPresent & BANK_DIVMMC) != 0) ?
+                MENU_ACTION_BROWSER_OPEN_HDF :
+                MENU_ACTION_BROWSER_OPEN);
         } else if (stricmp(fileext + 1, "dsk") == 0)
         {
             *icon = ICON_TYPE_DSK;
             action = MENU_ACTION_BROWSER_OPEN_DSK;
-        } else if (((romArrayPresent & BANK_IF1) != 0) &&
-            (stricmp(fileext + 1, "mdr") == 0))
+        } else if (stricmp(fileext + 1, "mdr") == 0)
         {
             *icon = ICON_TYPE_MDR;
-            action = MENU_ACTION_BROWSER_OPEN_MDR;
+            action = (((romArrayPresent & BANK_IF1) != 0) ?
+                MENU_ACTION_BROWSER_OPEN_MDR :
+                MENU_ACTION_BROWSER_OPEN);
         } else if ((stricmp(fileext + 1, "tap") == 0) ||
             (stricmp(fileext + 1, "tzx") == 0))
         {
             *icon = ICON_TYPE_TZX;
             action = MENU_ACTION_BROWSER_LOAD_TZX;
-        } else if ((menuTopMenu == MENU_TYPE_IN_GAME) &&
-            (stricmp(fileext + 1, "pok") == 0))
+        } else if (stricmp(fileext + 1, "pok") == 0)
         {
             *icon = ICON_TYPE_NONE;
-            action = MENU_ACTION_BROWSER_OPEN_POK;
+            action = ((menuTopMenu == MENU_TYPE_IN_GAME) ?
+                MENU_ACTION_BROWSER_OPEN_POK :
+                MENU_ACTION_BROWSER_OPEN);
         } else {
             *icon = ICON_TYPE_NONE;
             action = MENU_ACTION_BROWSER_OPEN;
@@ -1110,17 +1112,35 @@ char* menuGenerateInGame(char* ptr)
     return ptr;
 }
 
+const char* menuFormatUnsigned64(char* text, uint64_t value)
+{
+    // Requires "text" size to be at least 21 bytes
+    char* digit = text + 20;
+    *digit = 0;
+    do {
+        *--digit = '0' + value % 10;
+        value /= 10;
+    } while (value != 0);
+    return digit;
+}
+
+void menuFormatKilobytes(char* text, size_t size, uint64_t bytes)
+{
+    // Keep the existing two-decimal truncation without floating-point conversion
+    char whole[21];
+    unsigned int remainder = bytes % 1024;
+    snprintf(text, size, "%s.%02uKB", menuFormatUnsigned64(whole, bytes / 1024),
+        remainder * 100 / 1024);
+}
+
 char* menuGenerateDebug(char* ptr)
 {
     // Add debug status line
     char label[(MENU_STR_LEN + 1)];
-    double temp = freeRAMTeensy();
-    temp /= 1024.0;
-    int a = temp;
-    temp *= 100;
-    int b = (int)(temp) % 100;
-    if (snprintf(label, (MENU_STR_LEN + 1), " > FreeRAM: %d.%02dKB",
-        a, b) >= (MENU_STR_LEN + 1))
+    char kilobytes[MENU_KILOBYTE_TEXT_SIZE];
+    menuFormatKilobytes(kilobytes, sizeof(kilobytes), freeRAMTeensy());
+    if (snprintf(label, (MENU_STR_LEN + 1), " > FreeRAM: %s",
+        kilobytes) >= (MENU_STR_LEN + 1))
     {
         label[MENU_STR_LEN] = 0;
     }
@@ -1162,14 +1182,27 @@ char* menuGenerateDebug(char* ptr)
 
 char* menuGenerateHttpServer(char* ptr)
 {
-    ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr, MENU_STRINGS[STRING_CANCEL]);
+    ptr = menuInsertBack(MENU_ACTION_STOP_SERVER, 0, ptr, (httpEnabled ?
+        MENU_STRINGS[STRING_STOP_HTTP] : MENU_STRINGS[STRING_CANCEL]));
     ptr = menuInsertSetting(MENU_ACTION_START_SERVER, 0, ptr, MENU_STRINGS[STRING_START_HTTP], 0);
-    if (*httpServerStatus != 0)
+    if (httpServerStatus[0] != 0)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
             httpServerStatus, 0);
     }
-    ptr = menuInsertSetting(MENU_ACTION_STOP_SERVER, 0, ptr, MENU_STRINGS[STRING_STOP_HTTP], 0);
+    if (httpOperationStatus[0] != 0)
+    {
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+            httpOperationStatus, 0);
+    }
+    if ((httpOperationPath[0] != 0) && !menuSkipNextEntry())
+    {
+        *ptr++ = CHAR_BORDER;
+        icon_type_t icon;
+        menuGetBrowserFileAction(httpOperationPath, false, &icon);
+        ptr = menuInsertExpandedFile(MENU_ACTION_SETTING, icon, SETTING_ACTION_NO_OP,
+            ptr, httpOperationPath);
+    }
     return ptr;
 }
 
@@ -3262,10 +3295,14 @@ bool menuPerformSelection(uint8_t index)
             menuCurrent = menuTopMenu;
             return false;
         case MENU_ACTION_START_SERVER :
-            httpStartServer();
+            if (!httpEnabled)
+            {
+                httpStartServer();
+            }
             break;
         case MENU_ACTION_STOP_SERVER :
             httpStopServer();
+            menuCurrent = menuTopMenu;
             break;
         case MENU_ACTION_IN_GAME_SEEK_TAPE :
             tzxPlayer.seek((uint8_t)entryIndex);

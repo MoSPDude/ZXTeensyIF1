@@ -81,6 +81,12 @@
 // NOTE: Allow for left icon, ROM_NAME_LEN, tab, 2 x right icons, and new-line
 #define MENU_STR_LEN (ROM_NAME_LEN + 5)
 
+// Buffer size for a 64-bit byte count in kilobytes, including the terminator.
+#define MENU_KILOBYTE_TEXT_SIZE 24
+
+// Leave room for the file row's right-hand icons.
+#define BROWSER_PIXEL_WIDTH (247 - (3 * 8))
+
 // Maximum number of trainer records
 #define POKE_MAX_RECORDS 256
 

@@ -15,6 +15,7 @@
 #include "MdrZXTeensy.h"
 #include "PrinterZXTeensy.h"
 #include "DefinesZXTeensy.h"
+#include "HttpTreeZXTeensy.h"
 
 extern "C" volatile uint32_t systick_millis_count;
 extern "C" uint32_t set_arm_clock(uint32_t frequency);
@@ -343,11 +344,13 @@ typedef struct {
 
 // Menu dynamic lists and menu specific behaviours can share the same scratch RAM
 // buffers as they do not overlap, so share their RAM2 allocation
+// NOTE: The HTTP menu owns this storage until its server has stopped.
 typedef union {
     char dynamicList[BROWSER_SORT_ENTRY_LIMIT][MENU_STR_LEN];
     state_device_data_t restoreDevice;
     poke_record_t trainerRecords[POKE_MAX_RECORDS];
     browser_sort_entry_t sortEntries[BROWSER_SORT_ENTRY_LIMIT];
+    http_workspace_t http;
 } menu_scratch_storage_t;
 
 DMAMEM menu_scratch_storage_t menuScratchStorage;
@@ -356,6 +359,7 @@ DMAMEM menu_scratch_storage_t menuScratchStorage;
 #define stateRestoreDevice menuScratchStorage.restoreDevice
 #define pokeTrainerRecords menuScratchStorage.trainerRecords
 #define browserSortEntries menuScratchStorage.sortEntries
+#define httpWorkspace menuScratchStorage.http
 
 // I/O pin assignments
 static const uint8_t LED_PIN = 13;

@@ -294,7 +294,14 @@ Choose **HTTP Server** from the Main Menu.
 3. On a computer on the same network, open that address with `http://` in a web
    browser to browse and download files. Use a WebDAV client such as WinSCP to
    upload files.
-4. Select **Stop HTTP Server** when finished.
+4. Select **Back and Stop Server** when finished.
+
+Keep the HTTP Server screen open while using WiFi file access. **Back and Stop
+Server** stops the server before returning to the Main Menu. During operations,
+the screen periodically shows the current path, item count and bytes transferred.
+A long path keeps its filename ending, with **<** marking omitted text at the start.
+The menu pauses while the server shuts down, then returns to the Main Menu.
+Stopping an active copy removes its partial destination before shutdown finishes.
 
 Use the address shown on your Spectrum; `192.168.0.254` in the screenshot is an
 example. If the status reports that it is waiting for WiFi, an IP address or

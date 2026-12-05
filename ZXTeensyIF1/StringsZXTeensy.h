@@ -191,7 +191,7 @@ static const char* const PROGMEM MENU_STRINGS[] = {
     "SD card",
     "Empty",
     "Start HTTP Server",
-    "Stop HTTP Server",
+    "Back and Stop Server",
     "   Browse Tape",
     "View debug log",
     "Save State",

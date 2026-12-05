@@ -34,8 +34,8 @@ static const uint16_t HTTP_DAV_ALL_PROPERTIES =
     HTTP_DAV_CONTENTLENGTH | HTTP_DAV_CONTENTTYPE |
     HTTP_DAV_LASTMODIFIED | HTTP_DAV_CREATIONDATE | HTTP_DAV_ETAG;
 
-void httpPerformDelete(const char* decodedPath, bool isChild);
 void httpUpdateServerStatus(http_action_t action, size_t bytes);
+void httpQueueData(const uint8_t* data, size_t size, bool countGet = false);
 
 // Occasionally, receive 2 x MTU into buffer, so size over (2 * 1500)
 static const size_t PACKET_BUFFER_SIZE = (RAM_PAGE_SIZE / 2);
@@ -44,6 +44,37 @@ static const size_t MAX_TX_PACKET_SIZE = 1500;
 static const size_t MAX_RX_PACKET_SIZE = 2048;
 static const uint32_t HTTP_REQUEST_TIMEOUT_MS = 30000;
 static const uint32_t HTTP_CLOSE_GRACE_MS = 500;
+static const uint32_t HTTP_REDRAW_INTERVAL_MS = 500;
+static const size_t HTTP_COPY_BLOCK_SIZE = 4096;
+
+enum http_job_phase_t {
+    HTTP_JOB_IDLE,
+    HTTP_JOB_WALK,
+    HTTP_JOB_COPY_FILE,
+    HTTP_JOB_DOWNLOAD,
+    HTTP_JOB_HTML_BODY,
+    HTTP_JOB_DAV_ROOT,
+    HTTP_JOB_DAV_END,
+    HTTP_JOB_RESULT,
+    HTTP_JOB_FINISH
+};
+
+enum http_walk_action_t {
+    HTTP_WALK_COPY,
+    HTTP_WALK_DELETE,
+    HTTP_WALK_REPLACE,
+    HTTP_WALK_ROLLBACK,
+    HTTP_WALK_DAV,
+    HTTP_WALK_HTML
+};
+
+enum http_tx_phase_t {
+    HTTP_TX_IDLE,
+    HTTP_TX_COMMAND,
+    HTTP_TX_PROMPT,
+    HTTP_TX_WRITE,
+    HTTP_TX_ACK
+};
 
 // ESP-01S supports a maximum of 5 connections
 static const uint8_t HTTP_MAX_CONNECTIONS = 5;
@@ -51,6 +82,7 @@ static const uint8_t HTTP_MAX_CONNECTIONS = 5;
 typedef struct {
     bool connected;
     bool closing;
+    uint32_t generation;
     size_t pendingBytes;
     uint32_t pendingGeneration;
     uint32_t lastProgress;
@@ -64,13 +96,14 @@ uint8_t httpDiscardBuffer[64];
 volatile bool httpEnabled = false;
 http_connection_t httpConnections[HTTP_MAX_CONNECTIONS];
 int8_t httpActiveConnection = -1;
+uint32_t httpActiveGeneration = 0;
 uint8_t httpNextConnection = 0;
 bool httpRequestFinished = false;
 bool httpConnectionClosed = false;
 size_t httpPacketBufferIndex = 0;
 char httpAtLine[64];
 size_t httpAtLineIndex = 0;
-char httpServerStatus[(MENU_STR_LEN + 1)];
+DMAMEM char httpServerStatus[(MENU_STR_LEN + 1)];
 http_action_t httpAction = HTTP_ACTION_UNKNOWN;
 char httpURLPath[MAX_PATH];
 
@@ -84,6 +117,35 @@ size_t httpPutBytesTransferred = 0;
 size_t httpGetBytesTransferred = 0;
 uint32_t httpLockTokenCounter = 0;
 
+// Keep the persistent filesystem handles out of the RAM1 stack budget.
+DMAMEM HttpTreeZXTeensy httpTree;
+DMAMEM FsFile httpCopyFile;
+http_job_phase_t httpJobPhase = HTTP_JOB_IDLE;
+http_walk_action_t httpWalkAction = HTTP_WALK_COPY;
+http_action_t httpJobAction = HTTP_ACTION_UNKNOWN;
+bool httpJobFailed = false;
+bool httpJobAborted = false;
+bool httpJobCreated = false;
+bool httpJobSendBody = true;
+bool httpJobPropertyNames = false;
+bool httpJobStreamed = false;
+int httpJobDepth = -1;
+uint16_t httpJobProperties = 0;
+bool httpProgressDirty = false;
+uint32_t httpLastRedraw = 0;
+DMAMEM char httpOperationStatus[(MENU_STR_LEN + 1)];
+DMAMEM char httpOperationPath[MAX_PATH];
+
+http_tx_phase_t httpTxPhase = HTTP_TX_IDLE;
+const uint8_t* httpTxData = 0;
+size_t httpTxRemaining = 0;
+size_t httpTxPacketSize = 0;
+size_t httpTxWritten = 0;
+uint32_t httpTxProgress = 0;
+bool httpTxAcknowledged = false;
+bool httpTxFailed = false;
+bool httpTxCountGet = false;
+
 void httpUpdateServerStatus(http_action_t action, size_t bytes)
 {
     if (action == HTTP_ACTION_PUT)
@@ -93,22 +155,16 @@ void httpUpdateServerStatus(http_action_t action, size_t bytes)
     {
         httpGetBytesTransferred += bytes;
     }
-    double temp = httpPutBytesTransferred;
-    temp /= 1024.0;
-    int a = temp;
-    temp *= 100;
-    int b = (int)(temp) % 100;
-    temp = httpGetBytesTransferred;
-    temp /= 1024.0;
-    int c = temp;
-    temp *= 100;
-    int d = (int)(temp) % 100;
-    if (snprintf(httpServerStatus, (MENU_STR_LEN + 1), " > PUT %d.%02dKB GET %d.%02dKB",
-        a, b, c, d) >= (MENU_STR_LEN + 1))
+    char put[MENU_KILOBYTE_TEXT_SIZE];
+    char get[MENU_KILOBYTE_TEXT_SIZE];
+    menuFormatKilobytes(put, sizeof(put), httpPutBytesTransferred);
+    menuFormatKilobytes(get, sizeof(get), httpGetBytesTransferred);
+    if (snprintf(httpServerStatus, (MENU_STR_LEN + 1), " > PUT %s GET %s",
+        put, get) >= (MENU_STR_LEN + 1))
     {
         httpServerStatus[MENU_STR_LEN] = 0;
     }
-    menuRedraw = true;
+    httpProgressDirty = true;
 }
 
 const char* httpFindHeaderValue(char* header, const char* name)
@@ -163,6 +219,7 @@ void httpResetConnection(uint8_t connectionId)
 {
     if (connectionId < HTTP_MAX_CONNECTIONS)
     {
+        // Preserve the generation to distinguish sockets sharing an ESP ID.
         httpConnections[connectionId].connected = false;
         httpConnections[connectionId].closing = false;
         httpConnections[connectionId].pendingBytes = 0;
@@ -174,6 +231,22 @@ void httpResetConnection(uint8_t connectionId)
 
 void httpHandleAtLine(char* line)
 {
+    if (httpTxPhase != HTTP_TX_IDLE)
+    {
+        const char* response = line;
+        while ((*response == ' ') || (*response == '\t'))
+        {
+            ++response;
+        }
+        if (strcmp(response, "SEND OK") == 0)
+        {
+            httpTxAcknowledged = true;
+        } else if ((strcmp(response, "ERROR") == 0) ||
+            (strcmp(response, "SEND FAIL") == 0))
+        {
+            httpTxFailed = true;
+        }
+    }
     int connectionId;
     unsigned long length;
     if (sscanf(line, "+IPD,%d,%lu", &connectionId, &length) == 2)
@@ -196,7 +269,13 @@ void httpHandleAtLine(char* line)
         {
             if (strcmp(status, "CONNECT") == 0)
             {
+                // Keep cleanup for the previous socket away from a reused ID.
+                if (httpActiveConnection == connectionId)
+                {
+                    httpConnectionClosed = true;
+                }
                 httpResetConnection(connectionId);
+                ++httpConnections[connectionId].generation;
                 httpConnections[connectionId].connected = true;
                 httpConnections[connectionId].lastProgress = millis();
             } else if (strcmp(status, "CLOSED") == 0)
@@ -269,9 +348,18 @@ bool httpWaitFor(const char *token, uint32_t timeout = 3000)
 
 void httpDrainAtInput()
 {
-    while (Serial8.available())
+    size_t count = 0;
+    while (Serial8.available() && (count++ < 256))
     {
-        httpConsumeAtByte(Serial8.read());
+        uint8_t value = Serial8.read();
+        if ((httpTxPhase == HTTP_TX_PROMPT) && (value == '>'))
+        {
+            httpTxPhase = HTTP_TX_WRITE;
+            httpTxProgress = millis();
+            httpAtLineIndex = 0;
+        } else {
+            httpConsumeAtByte(value);
+        }
     }
 }
 
@@ -411,7 +499,8 @@ void httpFinishConnection()
 
 void httpCloseConnection()
 {
-    if ((httpActiveConnection >= 0) && !httpConnectionClosed)
+    if ((httpActiveConnection >= 0) && !httpConnectionClosed &&
+        (httpConnections[httpActiveConnection].generation == httpActiveGeneration))
     {
         Serial8.print(HTTP_STRINGS[HTTP_STR_AT_CLOSE]);
         Serial8.println(httpActiveConnection);
@@ -487,86 +576,27 @@ void httpPerformOptions()
 
 void httpPerformGet(bool sendBody)
 {
-    // Perform download or list via HTTP GET
-    size_t bytesSent = 0;
-    File file = SD.open(httpURLPath, FILE_READ);
-    if (file)
+    httpBeginJob();
+    httpJobSendBody = sendBody;
+    if (httpTree.begin(&httpWorkspace.tree, &SD.sdfs, httpURLPath, 1))
     {
-        if (file.isDirectory())
+        if (httpTree.entry.isDirectory())
         {
-            // List directories as a simple web page
-            bool isSubDirectory = (strlen(httpURLPath) > 1);
+            httpWalkAction = HTTP_WALK_HTML;
             httpResponseBegin();
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_BEGIN]);
-            File tmpFile = file.openNextFile();
-            while (tmpFile)
-            {
-                const char* filename = tmpFile.name();
-                httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_LINK]);
-                if (isSubDirectory)
-                {
-                    httpResponseAppend(httpURLPath);
-                }
-                httpResponseAppend('/');
-                httpResponseAppend(filename);
-                httpResponseAppend(HTTP_STRINGS[HTTP_STR_HREF_END]);
-                httpResponseAppend(filename);
-                httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_LINK_END]);
-                tmpFile.close();
-                tmpFile = file.openNextFile();
-#ifdef HDMI_CDC_OUTPUT
-                hdmiSubLoop();
-#endif
-            }
-            httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_END]);
-            if (httpResponseOverflow)
-            {
-                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_507],
-                    HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-            } else {
-                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_200],
-                    HTTP_STRINGS[HTTP_STR_TEXT_HTML], httpResponseLength);
-                if (sendBody)
-                {
-                    bytesSent = httpSendData(httpContentBuffer, httpResponseLength);
-                }
-            }
         } else {
-            // Download a specific file
-            httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_200], HTTP_STRINGS[HTTP_STR_BINARY_TYPE],
-                file.size());
-            if (sendBody)
-            {
-                while (file.available())
-                {
-                    // NOTE: Avoid sending partial packets
-                    size_t size = file.read(httpContentBuffer,
-                        ((CONTENT_BUFFER_SIZE / MAX_TX_PACKET_SIZE) *
-                            MAX_TX_PACKET_SIZE));
-#ifdef HDMI_CDC_OUTPUT
-                    hdmiSubLoop();
-#endif
-                    size_t sent = httpSendData(httpContentBuffer, size);
-                    bytesSent += sent;
-                    if (sent != size)
-                    {
-                        break;
-                    }
-                }
-            }
+            httpWorkspace.entries = 1;
+            httpQueueHeader(HTTP_STRINGS[HTTP_STR_HTTP_200],
+                HTTP_STRINGS[HTTP_STR_BINARY_TYPE], httpTree.entry.size());
+            httpJobStreamed = true;
+            httpJobPhase = sendBody ? HTTP_JOB_DOWNLOAD : HTTP_JOB_FINISH;
         }
-        file.close();
     } else {
+        httpJobPhase = HTTP_JOB_IDLE;
+        httpJobAction = HTTP_ACTION_UNKNOWN;
         httpSend404();
-    }
-
-    // Close
-    httpFinishConnection();
-
-    // Update server status
-    if (sendBody)
-    {
-        httpUpdateServerStatus(HTTP_ACTION_GET, bytesSent);
+        httpFinishConnection();
     }
 }
 
@@ -698,7 +728,26 @@ void httpDavAppendEmptyProperty(uint16_t properties,
     }
 }
 
-void httpDavAppendResponse(File& file, const char* filePath,
+bool httpDavGetFileTime(FsFile& file, DateTimeFields& date, bool created)
+{
+    uint16_t day, time;
+    bool present = created ? file.getCreateDateTime(&day, &time) :
+        file.getModifyDateTime(&day, &time);
+    if (present && ((day != 0) || (time != 0)))
+    {
+        date.sec = FS_SECOND(time);
+        date.min = FS_MINUTE(time);
+        date.hour = FS_HOUR(time);
+        date.mday = FS_DAY(day);
+        date.mon = FS_MONTH(day) - 1;
+        date.year = FS_YEAR(day) - 1900;
+    } else {
+        present = false;
+    }
+    return present;
+}
+
+void httpDavAppendResponse(FsFile& file, const char* filePath,
     uint16_t properties, bool propertyNames)
 {
     bool directory = file.isDirectory();
@@ -728,7 +777,7 @@ void httpDavAppendResponse(File& file, const char* filePath,
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_DISPLAY_BEGIN]);
             httpAppendXmlEscaped(
                 (strcmp(filePath, "/") == 0) ?
-                "/" : file.name());
+                "/" : strrchr(filePath, '/') + 1);
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_DISPLAY_END]);
         }
         if ((properties & HTTP_DAV_RESOURCETYPE) != 0)
@@ -753,7 +802,7 @@ void httpDavAppendResponse(File& file, const char* filePath,
         }
 
         DateTimeFields modified;
-        bool hasModified = file.getModifyTime(modified);
+        bool hasModified = httpDavGetFileTime(file, modified, false);
         if (((properties & HTTP_DAV_LASTMODIFIED) != 0) && hasModified)
         {
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MODIFIED_BEGIN]);
@@ -761,7 +810,7 @@ void httpDavAppendResponse(File& file, const char* filePath,
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MODIFIED_END]);
         }
         DateTimeFields created;
-        if (((properties & HTTP_DAV_CREATIONDATE) != 0) && file.getCreateTime(created))
+        if (((properties & HTTP_DAV_CREATIONDATE) != 0) && httpDavGetFileTime(file, created, true))
         {
             httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_CREATED_BEGIN]);
             httpDavAppendIsoDate(created);
@@ -789,148 +838,58 @@ void httpDavAppendResponse(File& file, const char* filePath,
     httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_PROP_END]);
 }
 
-void httpDavSendResponse(File& file, const char* filePath,
-    uint16_t properties, bool propertyNames)
-{
-    httpResponseBegin();
-    httpDavAppendResponse(file, filePath, properties, propertyNames);
-    httpSendResponse();
-}
-
-void httpDavSendDirectory(File& directory, const char* directoryPath,
-    int depth, uint16_t properties, bool propertyNames)
-{
-    if (depth != 0)
-    {
-        File child = directory.openNextFile();
-        while (child)
-        {
-            char childPath[MAX_PATH];
-            int pathLength;
-            if (strcmp(directoryPath, "/") == 0)
-            {
-                pathLength = snprintf(childPath, MAX_PATH, "/%s", child.name());
-            } else {
-                pathLength = snprintf(childPath, MAX_PATH, "%s/%s",
-                    directoryPath, child.name());
-            }
-            if ((pathLength > 0) && (pathLength < (int)MAX_PATH))
-            {
-                bool childDirectory = child.isDirectory();
-                httpDavSendResponse(child, childPath, properties, propertyNames);
-                if (childDirectory && (depth < 0))
-                {
-                    httpDavSendDirectory(child, childPath, depth,
-                        properties, propertyNames);
-                }
-            }
-            child.close();
-            child = directory.openNextFile();
-#ifdef HDMI_CDC_OUTPUT
-            hdmiSubLoop();
-#endif
-        }
-    }
-}
-
 void httpPerformPropfind(uint8_t* content, size_t size)
 {
-    bool directory = false;
+    const char* depthValue = httpFindHeaderValue(httpHeaderBuffer,
+        HTTP_STRINGS[HTTP_STR_DEPTH]);
+    int depth = -1;
+    bool validDepth = true;
+    if (depthValue != 0)
+    {
+        if (*depthValue == '0')
+        {
+            depth = 0;
+        } else if (*depthValue == '1')
+        {
+            depth = 1;
+        } else {
+            validDepth = tolower((unsigned char)*depthValue) == 'i';
+        }
+    }
     if (httpUploadBytesWritten >= CONTENT_BUFFER_SIZE)
     {
         httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_413],
             HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else {
-        File file = SD.open(httpURLPath, FILE_READ);
-        if (file)
-        {
-            int depth = -1;
-            const char* depthValue = httpFindHeaderValue(httpHeaderBuffer,
-                HTTP_STRINGS[HTTP_STR_DEPTH]);
-            if (depthValue != 0)
-            {
-                if (*depthValue == '0')
-                {
-                    depth = 0;
-                } else if (*depthValue == '1')
-                {
-                    depth = 1;
-                } else if ((tolower((unsigned char)depthValue[0]) != 'i'))
-                {
-                    file.close();
-                    httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
-                        HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-                    httpFinishConnection();
-                    return;
-                }
-            }
-
-            bool propertyNames = (httpUploadBytesWritten > 0) &&
-                httpBodyContains(content, size, HTTP_STRINGS[HTTP_STR_PROPNAME]);
-            uint16_t properties = propertyNames ? HTTP_DAV_ALL_PROPERTIES :
-                httpDavRequestedProperties(content, size);
-
-            directory = file.isDirectory();
-            httpResponseBegin();
-            httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_DECL]);
-            httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MULTI_BEGIN]);
-            if (!directory)
-            {
-                httpDavAppendResponse(file, httpURLPath, properties, propertyNames);
-                httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MULTI_END]);
-            }
-
-            if (httpResponseOverflow)
-            {
-                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_507],
-                    HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-            } else {
-                int headerSize;
-                if (directory)
-                {
-                    // Directory output is streamed, so its length is not known up front
-                    headerSize = snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE,
-                        "%s%s%s%s", HTTP_STRINGS[HTTP_STR_HTTP_207],
-                        HTTP_STRINGS[HTTP_STR_CONTENT_TYPE],
-                        HTTP_STRINGS[HTTP_STR_XML_CONTENT_TYPE],
-                        HTTP_STRINGS[HTTP_STR_CONNECTION_CLOSE]);
-                } else {
-                    headerSize = snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE,
-                        "%s%s%d\r\n%s%s%s",
-                        HTTP_STRINGS[HTTP_STR_HTTP_207],
-                        HTTP_STRINGS[HTTP_STR_CONTENT_LENGTH], httpResponseLength,
-                        HTTP_STRINGS[HTTP_STR_CONTENT_TYPE],
-                        HTTP_STRINGS[HTTP_STR_XML_CONTENT_TYPE],
-                        HTTP_STRINGS[HTTP_STR_CONNECTION_CLOSE]);
-                }
-                if ((headerSize > 0) &&
-                    (headerSize < (int)PACKET_BUFFER_SIZE))
-                {
-                    httpSendData((const uint8_t*)httpHeaderBuffer, headerSize);
-                    httpSendResponse();
-                    if (directory)
-                    {
-                        httpDavSendResponse(file, httpURLPath,
-                            properties, propertyNames);
-                        httpDavSendDirectory(file, httpURLPath, depth,
-                            properties, propertyNames);
-                        httpSendText(HTTP_STRINGS[HTTP_STR_XML_MULTI_END]);
-                    }
-                }
-            }
-            file.close();
-        } else {
-            httpSend404();
-        }
-    }
-
-    // Close
-    httpFinishConnection();
-    if (directory)
+        httpFinishConnection();
+    } else if (!validDepth)
     {
-        // Directory output is streamed, so its length is not known up front -
-        // requires the connection to close
-        httpCloseConnection();
+        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
+            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+        httpFinishConnection();
+    } else {
+        httpJobPropertyNames = (size > 0) &&
+            httpBodyContains(content, size, HTTP_STRINGS[HTTP_STR_PROPNAME]);
+        httpJobProperties = httpJobPropertyNames ? HTTP_DAV_ALL_PROPERTIES :
+            httpDavRequestedProperties(content, size);
+        httpBeginJob();
+        httpWalkAction = HTTP_WALK_DAV;
+        if (httpTree.begin(&httpWorkspace.tree, &SD.sdfs, httpURLPath, depth))
+        {
+            // Stream entries independently so the menu can run between sends.
+            int length = snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE,
+                "%s%s%s%s", HTTP_STRINGS[HTTP_STR_HTTP_207],
+                HTTP_STRINGS[HTTP_STR_CONTENT_TYPE],
+                HTTP_STRINGS[HTTP_STR_XML_CONTENT_TYPE],
+                HTTP_STRINGS[HTTP_STR_CONNECTION_CLOSE]);
+            httpQueueData((const uint8_t*)httpHeaderBuffer, length);
+            httpJobStreamed = true;
+            httpJobPhase = HTTP_JOB_DAV_ROOT;
+        } else {
+            httpJobPhase = HTTP_JOB_IDLE;
+            httpJobAction = HTTP_ACTION_UNKNOWN;
+            httpSend404();
+            httpFinishConnection();
+        }
     }
 }
 
@@ -1402,243 +1361,524 @@ void httpPerformUnlock()
     httpFinishConnection();
 }
 
-bool httpCopyPath(const char* sourcePath, const char* destinationPath,
-    int depth)
+void httpQueueData(const uint8_t* data, size_t size, bool countGet)
 {
-    bool success = false;
-    File source = SD.open(sourcePath, FILE_READ);
-    if (source)
+    httpTxData = data;
+    httpTxRemaining = size;
+    httpTxCountGet = countGet;
+    httpTxAcknowledged = false;
+    httpTxFailed = false;
+    httpTxProgress = millis();
+    httpTxPhase = size > 0 ? HTTP_TX_COMMAND : HTTP_TX_IDLE;
+}
+
+void httpQueueHeader(const char* code, const char* type, uint64_t length)
+{
+    char lengthText[21];
+    int size = snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE,
+        "%s%s\r\n%s%s\r\n%s%s\r\n%s",
+        HTTP_STRINGS[HTTP_STR_HTTP_PREFIX], code,
+        HTTP_STRINGS[HTTP_STR_CONTENT_LENGTH], menuFormatUnsigned64(lengthText, length),
+        HTTP_STRINGS[HTTP_STR_CONTENT_TYPE], type,
+        HTTP_STRINGS[HTTP_STR_CONNECTION_CLOSE]);
+    if ((size > 0) && (size < (int)PACKET_BUFFER_SIZE))
     {
-        if (source.isDirectory())
+        httpQueueData((const uint8_t*)httpHeaderBuffer, size);
+    } else {
+        httpTxFailed = true;
+    }
+}
+
+// Keep ESP command waits and UART backpressure outside the filesystem walker.
+void httpServiceSend()
+{
+    if (httpTxPhase != HTTP_TX_IDLE)
+    {
+        if ((millis() - httpTxProgress) >= 3000)
         {
-            if (!SD.mkdir(destinationPath))
+            httpTxFailed = true;
+        }
+        if (!httpTxFailed)
+        {
+            switch (httpTxPhase)
             {
-                source.close();
-            } else {
-                if (depth != 0)
+                case HTTP_TX_COMMAND :
+                    httpTxPacketSize = httpTxRemaining < MAX_TX_PACKET_SIZE ?
+                        httpTxRemaining : MAX_TX_PACKET_SIZE;
+                    httpTxWritten = 0;
+                    httpTxAcknowledged = false;
+                    Serial8.print(HTTP_STRINGS[HTTP_STR_AT_SEND]);
+                    Serial8.print(httpActiveConnection);
+                    Serial8.print(',');
+                    Serial8.println(httpTxPacketSize);
+                    httpTxPhase = HTTP_TX_PROMPT;
+                    httpTxProgress = millis();
+                    break;
+                case HTTP_TX_WRITE :
                 {
-                    File child = source.openNextFile();
-                    while (child)
+                    size_t count = Serial8.availableForWrite();
+                    if (count > 256)
                     {
-                        char sourceChild[MAX_PATH];
-                        char destinationChild[MAX_PATH];
-                        int sourceLength = snprintf(sourceChild, sizeof(sourceChild),
-                            "%s/%s", sourcePath, child.name());
-                        int destinationLength = snprintf(destinationChild,
-                            sizeof(destinationChild), "%s/%s", destinationPath,
-                            child.name());
-                        child.close();
-                        if ((sourceLength <= 0) ||
-                            (sourceLength >= (int)sizeof(sourceChild)) ||
-                            (destinationLength <= 0) ||
-                            (destinationLength >= (int)sizeof(destinationChild)) ||
-                            !httpCopyPath(sourceChild, destinationChild, depth))
-                        {
-                            source.close();
-                            httpPerformDelete(destinationPath, true);
-                            return false;
-                        }
-                        child = source.openNextFile();
-#ifdef HDMI_CDC_OUTPUT
-                        hdmiSubLoop();
-#endif
+                        count = 256;
                     }
+                    if (count > (httpTxPacketSize - httpTxWritten))
+                    {
+                        count = httpTxPacketSize - httpTxWritten;
+                    }
+                    if (count > 0)
+                    {
+                        size_t written = Serial8.write(httpTxData + httpTxWritten, count);
+                        httpTxWritten += written;
+                        if (written > 0)
+                        {
+                            httpTxProgress = millis();
+                        }
+                    }
+                    if (httpTxWritten == httpTxPacketSize)
+                    {
+                        httpTxPhase = HTTP_TX_ACK;
+                    }
+                    break;
                 }
-                source.close();
-                success = true;
+                case HTTP_TX_ACK :
+                    if (httpTxAcknowledged)
+                    {
+                        if (httpTxCountGet)
+                        {
+                            httpWorkspace.bytes += httpTxPacketSize;
+                            httpUpdateServerStatus(HTTP_ACTION_GET, httpTxPacketSize);
+                        }
+                        httpTxData += httpTxPacketSize;
+                        httpTxRemaining -= httpTxPacketSize;
+                        httpTxPhase = ((httpTxRemaining > 0) && !httpJobAborted) ?
+                            HTTP_TX_COMMAND : HTTP_TX_IDLE;
+                        httpTxProgress = millis();
+                    }
+                    break;
+                default :
+                    break;
+            }
+        }
+        if (httpTxFailed)
+        {
+            httpTxPhase = HTTP_TX_IDLE;
+        }
+    }
+}
+
+void httpRefreshLiveStatus()
+{
+    if (httpProgressDirty &&
+        ((millis() - httpLastRedraw) >= HTTP_REDRAW_INTERVAL_MS))
+    {
+        httpLastRedraw = millis();
+        httpProgressDirty = false;
+        char kilobytes[MENU_KILOBYTE_TEXT_SIZE];
+        menuFormatKilobytes(kilobytes, sizeof(kilobytes),
+            httpJobAction != HTTP_ACTION_UNKNOWN ? httpWorkspace.bytes : httpUploadBytesWritten);
+        if (httpJobAction != HTTP_ACTION_UNKNOWN)
+        {
+            const char* operation = httpJobAction == HTTP_ACTION_COPY ? "COPY" :
+                httpJobAction == HTTP_ACTION_MOVE ? "MOVE" :
+                httpJobAction == HTTP_ACTION_DELETE ? "DELETE" :
+                httpJobAction == HTTP_ACTION_PROPFIND ? "PROPFIND" : "GET";
+            const char* result = httpJobPhase != HTTP_JOB_IDLE ? "" :
+                httpJobAborted ? " Stopped" : httpJobFailed ? " Failed" : " Done";
+            snprintf(httpOperationStatus, sizeof(httpOperationStatus),
+                " > %s%s %lu items %s", operation, result,
+                (unsigned long)httpWorkspace.entries, kilobytes);
+        } else if (httpAction == HTTP_ACTION_PUT)
+        {
+            snprintf(httpOperationStatus, sizeof(httpOperationStatus),
+                " > PUT %s", kilobytes);
+        }
+        if ((httpJobAction != HTTP_ACTION_UNKNOWN) || (httpAction == HTTP_ACTION_PUT))
+        {
+            const char* path = httpJobAction != HTTP_ACTION_UNKNOWN ?
+                httpWorkspace.tree.path : httpURLPath;
+            strcpy(httpOperationPath, path);
+        }
+        menuRedraw = true;
+    }
+}
+
+void httpBeginJob()
+{
+    httpTree.close();
+    httpCopyFile.close();
+    memset(&httpWorkspace, 0, sizeof(httpWorkspace));
+    httpJobAction = httpAction;
+    httpWalkAction = HTTP_WALK_HTML;
+    httpJobFailed = false;
+    httpJobAborted = false;
+    httpJobStreamed = false;
+    httpTxFailed = false;
+    httpJobPhase = HTTP_JOB_WALK;
+    httpProgressDirty = true;
+}
+
+void httpJobError()
+{
+    httpTree.close();
+    httpCopyFile.close();
+    httpJobFailed = true;
+    // Release the source walk before reusing its paths for rollback.
+    if ((httpJobAction == HTTP_ACTION_COPY) &&
+        (httpWalkAction == HTTP_WALK_COPY) &&
+        SD.exists(httpWorkspace.destinationRoot) &&
+        httpTree.begin(&httpWorkspace.tree, &SD.sdfs,
+            httpWorkspace.destinationRoot, -1))
+    {
+        httpWalkAction = HTTP_WALK_ROLLBACK;
+        httpJobPhase = HTTP_JOB_WALK;
+    } else {
+        httpJobPhase = httpJobStreamed ? HTTP_JOB_FINISH : HTTP_JOB_RESULT;
+    }
+    httpProgressDirty = true;
+}
+
+void httpAbortJob()
+{
+    if ((httpJobPhase != HTTP_JOB_IDLE) && !httpJobAborted)
+    {
+        if (httpTxPhase == HTTP_TX_COMMAND)
+        {
+            httpTxPhase = HTTP_TX_IDLE;
+        }
+        httpJobAborted = true;
+        if (httpWalkAction != HTTP_WALK_ROLLBACK)
+        {
+            httpJobError();
+        }
+    }
+}
+
+void httpStartCopyMove()
+{
+    httpWorkspace.entries = 0;
+    httpWalkAction = HTTP_WALK_COPY;
+    if (httpJobAction == HTTP_ACTION_MOVE)
+    {
+        httpJobFailed = !SD.rename(httpURLPath, httpWorkspace.destinationRoot);
+        httpJobPhase = HTTP_JOB_RESULT;
+    } else if (httpTree.begin(&httpWorkspace.tree, &SD.sdfs,
+        httpURLPath, httpJobDepth))
+    {
+        httpJobPhase = HTTP_JOB_WALK;
+    } else {
+        httpJobError();
+    }
+}
+
+bool httpSetCopyDestination()
+{
+    int length = snprintf(httpWorkspace.destinationPath, MAX_PATH, "%s%s",
+        httpWorkspace.destinationRoot,
+        httpWorkspace.tree.path + httpWorkspace.tree.rootLength);
+    return (length > 0) && (length < MAX_PATH);
+}
+
+void httpServiceWalk()
+{
+    http_tree_event_t event = httpTree.step();
+    if (event == HTTP_TREE_ENTRY)
+    {
+        httpProgressDirty = true;
+        if (httpWalkAction == HTTP_WALK_COPY)
+        {
+            if (!httpSetCopyDestination())
+            {
+                httpJobError();
+            } else if (httpTree.entry.isDirectory())
+            {
+                if (!SD.mkdir(httpWorkspace.destinationPath))
+                {
+                    httpJobError();
+                }
+            } else if (httpCopyFile.open(&SD.sdfs,
+                httpWorkspace.destinationPath, O_WRONLY | O_CREAT | O_TRUNC))
+            {
+                httpJobPhase = HTTP_JOB_COPY_FILE;
+            } else {
+                httpJobError();
+            }
+        } else if ((httpWalkAction == HTTP_WALK_DAV) &&
+            (httpWorkspace.tree.level > 0))
+        {
+            httpResponseBegin();
+            httpDavAppendResponse(httpTree.entry, httpWorkspace.tree.path,
+                httpJobProperties, httpJobPropertyNames);
+            if (httpResponseOverflow)
+            {
+                httpJobError();
+            } else {
+                ++httpWorkspace.entries;
+                httpQueueData(httpContentBuffer, httpResponseLength);
+            }
+        } else if ((httpWalkAction == HTTP_WALK_HTML) &&
+            (httpWorkspace.tree.level > 0))
+        {
+            httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_LINK]);
+            httpResponseAppend(httpWorkspace.tree.path);
+            httpResponseAppend(HTTP_STRINGS[HTTP_STR_HREF_END]);
+            httpResponseAppend(httpWorkspace.tree.name);
+            httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_LINK_END]);
+            ++httpWorkspace.entries;
+            if (httpResponseOverflow)
+            {
+                httpJobError();
+            }
+        }
+    } else if (event == HTTP_TREE_EXIT)
+    {
+        if ((httpWalkAction == HTTP_WALK_DELETE) ||
+            (httpWalkAction == HTTP_WALK_REPLACE) ||
+            (httpWalkAction == HTTP_WALK_ROLLBACK))
+        {
+            bool removed = httpTree.removeEntry();
+            if (!removed)
+            {
+                httpJobError();
+            } else {
+                ++httpWorkspace.entries;
+            }
+        } else if (httpWalkAction == HTTP_WALK_COPY)
+        {
+            ++httpWorkspace.entries;
+        }
+        httpProgressDirty = true;
+    } else if (event == HTTP_TREE_DONE)
+    {
+        if (httpWalkAction == HTTP_WALK_REPLACE)
+        {
+            httpStartCopyMove();
+        } else if (httpWalkAction == HTTP_WALK_DAV)
+        {
+            httpJobPhase = HTTP_JOB_DAV_END;
+        } else if (httpWalkAction == HTTP_WALK_HTML)
+        {
+            httpResponseAppend(HTTP_STRINGS[HTTP_STR_HTML_END]);
+            if (httpResponseOverflow)
+            {
+                httpJobError();
+            } else {
+                httpQueueHeader(HTTP_STRINGS[HTTP_STR_HTTP_200],
+                    HTTP_STRINGS[HTTP_STR_TEXT_HTML], httpResponseLength);
+                httpJobStreamed = true;
+                httpJobPhase = HTTP_JOB_HTML_BODY;
             }
         } else {
-            File destination = SD.open(destinationPath, FILE_WRITE_BEGIN);
-            success = destination;
-            while (success && source.available())
-            {
-                int count = source.read(httpPacketBuffer, PACKET_BUFFER_SIZE);
-                success = (count > 0) &&
-                    (destination.write(httpPacketBuffer, count) == (size_t)count);
+            httpJobPhase = HTTP_JOB_RESULT;
+        }
+    } else if (event == HTTP_TREE_ERROR)
+    {
+        httpJobError();
+    }
+}
+
+void httpServiceJob()
+{
+    if (httpTxPhase != HTTP_TX_IDLE)
+    {
+        httpServiceSend();
+    } else if (httpTxFailed && !httpJobAborted)
+    {
+        httpJobAborted = true;
+        httpJobError();
+    } else {
+        switch (httpJobPhase)
+        {
+            case HTTP_JOB_WALK :
+                httpServiceWalk();
+                break;
+            case HTTP_JOB_COPY_FILE :
+                if (httpTree.entry.available64() > 0)
+                {
+                    int count = httpTree.entry.read(httpPacketBuffer, HTTP_COPY_BLOCK_SIZE);
+                    if ((count > 0) &&
+                        (httpCopyFile.write(httpPacketBuffer, count) == (size_t)count))
+                    {
+                        httpWorkspace.bytes += count;
+                        httpProgressDirty = true;
+                    } else {
+                        httpJobError();
+                    }
+                } else if (httpTree.entry.getError() || !httpCopyFile.sync())
+                {
+                    httpJobError();
+                } else {
+                    httpCopyFile.close();
+                    httpJobPhase = HTTP_JOB_WALK;
+                }
+                break;
+            case HTTP_JOB_DOWNLOAD :
+                if (httpTree.entry.available64() > 0)
+                {
+                    int count = httpTree.entry.read(httpContentBuffer, MAX_TX_PACKET_SIZE);
+                    if (count > 0)
+                    {
+                        httpQueueData(httpContentBuffer, count, true);
+                    } else {
+                        httpJobError();
+                    }
+                } else if (httpTree.entry.getError())
+                {
+                    httpJobError();
+                } else {
+                    httpJobPhase = HTTP_JOB_FINISH;
+                }
+                break;
+            case HTTP_JOB_HTML_BODY :
+                if (httpJobSendBody)
+                {
+                    httpQueueData(httpContentBuffer, httpResponseLength, true);
+                }
+                httpJobPhase = HTTP_JOB_FINISH;
+                break;
+            case HTTP_JOB_DAV_ROOT :
+                httpResponseBegin();
+                httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_DECL]);
+                httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MULTI_BEGIN]);
+                httpDavAppendResponse(httpTree.entry, httpWorkspace.tree.path,
+                    httpJobProperties, httpJobPropertyNames);
+                if (httpResponseOverflow)
+                {
+                    httpJobError();
+                } else {
+                    ++httpWorkspace.entries;
+                    httpQueueData(httpContentBuffer, httpResponseLength);
+                    httpJobPhase = HTTP_JOB_WALK;
+                }
+                break;
+            case HTTP_JOB_DAV_END :
+                httpResponseBegin();
+                httpResponseAppend(HTTP_STRINGS[HTTP_STR_XML_MULTI_END]);
+                httpQueueData(httpContentBuffer, httpResponseLength);
+                httpJobPhase = HTTP_JOB_FINISH;
+                break;
+            case HTTP_JOB_RESULT :
+                if (!httpJobAborted)
+                {
+                    const char* code = httpJobFailed ? HTTP_STRINGS[HTTP_STR_HTTP_507] :
+                        ((httpJobAction == HTTP_ACTION_COPY) ||
+                         (httpJobAction == HTTP_ACTION_MOVE)) && httpJobCreated ?
+                        HTTP_STRINGS[HTTP_STR_HTTP_201] : HTTP_STRINGS[HTTP_STR_HTTP_204];
+                    if (code == HTTP_STRINGS[HTTP_STR_HTTP_204])
+                    {
+                        httpQueueData((const uint8_t*)code, strlen(code));
+                    } else {
+                        httpQueueHeader(code, HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+                    }
+                }
+                httpJobPhase = HTTP_JOB_FINISH;
+                break;
+            case HTTP_JOB_FINISH :
+                httpTree.close();
+                httpCopyFile.close();
+                httpJobPhase = HTTP_JOB_IDLE;
+                httpProgressDirty = true;
+                httpFinishConnection();
+                if (httpJobStreamed || httpJobAborted)
+                {
+                    // Close-delimited DAV output must end with the socket.
+                    httpCloseConnection();
+                }
+                break;
+            default :
+                break;
+        }
+    }
 #ifdef HDMI_CDC_OUTPUT
-                hdmiSubLoop();
+    hdmiSubLoop();
 #endif
-            }
-            destination.close();
-            source.close();
-            if (!success)
+}
+
+void httpPerformCopyMove(bool move)
+{
+    char destination[MAX_PATH];
+    const char* depthValue = httpFindHeaderValue(httpHeaderBuffer,
+        HTTP_STRINGS[HTTP_STR_DEPTH]);
+    bool validDepth = move || (depthValue == 0) || (*depthValue == '0') ||
+        (tolower((unsigned char)*depthValue) == 'i');
+    if (!validDepth || !httpGetDestination(destination))
+    {
+        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
+            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+    } else if (!SD.exists(httpURLPath))
+    {
+        httpSend404();
+    } else if (!httpPathIsCanonical(httpURLPath) ||
+        (strcmp(httpURLPath, "/") == 0) ||
+        (stricmp(httpURLPath, destination) == 0) ||
+        httpPathIsDescendant(destination, httpURLPath) ||
+        httpPathIsDescendant(httpURLPath, destination))
+    {
+        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_403],
+            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+    } else if (!httpDestinationParentExists(destination))
+    {
+        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_409],
+            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+    } else {
+        bool destinationExists = SD.exists(destination);
+        const char* overwrite = httpFindHeaderValue(httpHeaderBuffer,
+            HTTP_STRINGS[HTTP_STR_OVERWRITE]);
+        if (destinationExists && (overwrite != 0) &&
+            (toupper((unsigned char)*overwrite) == 'F'))
+        {
+            httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_412],
+                HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+        } else {
+            httpBeginJob();
+            strcpy(httpWorkspace.destinationRoot, destination);
+            httpJobCreated = !destinationExists;
+            httpJobDepth = ((depthValue != 0) && (*depthValue == '0')) ? 0 : -1;
+            if (destinationExists)
             {
-                SD.remove(destinationPath);
+                httpWalkAction = HTTP_WALK_REPLACE;
+                if (!httpTree.begin(&httpWorkspace.tree, &SD.sdfs, destination, -1))
+                {
+                    httpJobError();
+                }
+            } else {
+                httpStartCopyMove();
             }
         }
     }
-    return success;
-}
-
-void httpSendCopyMoveResult(bool created)
-{
-    if (created)
+    if (httpJobPhase == HTTP_JOB_IDLE)
     {
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_201],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else {
-        httpSendText(HTTP_STRINGS[HTTP_STR_HTTP_204]);
+        httpFinishConnection();
     }
 }
 
 void httpPerformMove()
 {
-    char destination[MAX_PATH];
-    if (!httpGetDestination(destination))
-    {
-        // No destination given
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else if (!SD.exists(httpURLPath))
-    {
-        // Source does not exist
-        httpSend404();
-    } else if (!httpPathIsCanonical(httpURLPath) ||
-        (strcmp(httpURLPath, "/") == 0) ||
-        (stricmp(httpURLPath, destination) == 0) ||
-        httpPathIsDescendant(destination, httpURLPath) ||
-        httpPathIsDescendant(httpURLPath, destination))
-    {
-        // Path is invalid
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_403],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else if (!httpDestinationParentExists(destination))
-    {
-        // Target destination does not exist
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_409],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else {
-        bool destinationExists = SD.exists(destination);
-        const char* overwrite = httpFindHeaderValue(httpHeaderBuffer,
-            HTTP_STRINGS[HTTP_STR_OVERWRITE]);
-        if (destinationExists && (overwrite != 0) &&
-            (toupper((unsigned char)*overwrite) == 'F'))
-        {
-            // Destination already exists, and not overwriting
-            httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_412],
-                HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-        } else {
-            if (destinationExists)
-            {
-                httpPerformDelete(destination, true);
-            }
-            if (SD.exists(destination) || !SD.rename(httpURLPath, destination))
-            {
-                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_507],
-                    HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-            } else {
-                httpSendCopyMoveResult(!destinationExists);
-            }
-        }
-    }
-
-    // Close
-    httpFinishConnection();
+    httpPerformCopyMove(true);
 }
 
 void httpPerformCopy()
 {
-    char destination[MAX_PATH];
-    const char* depthValue = httpFindHeaderValue(httpHeaderBuffer,
-        HTTP_STRINGS[HTTP_STR_DEPTH]);
-    bool validDepth = (depthValue == 0) || (*depthValue == '0') ||
-        (tolower((unsigned char)*depthValue) == 'i');
-    if (!validDepth || !httpGetDestination(destination))
-    {
-        // Invalid depth, or no destination given
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else if (!SD.exists(httpURLPath))
-    {
-        // Source does not exist
-        httpSend404();
-    } else if (!httpPathIsCanonical(httpURLPath) ||
-        (strcmp(httpURLPath, "/") == 0) ||
-        (stricmp(httpURLPath, destination) == 0) ||
-        httpPathIsDescendant(destination, httpURLPath) ||
-        httpPathIsDescendant(httpURLPath, destination))
-    {
-        // Path is invalid
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_403],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else if (!httpDestinationParentExists(destination))
-    {
-        // Target destination does not exist
-        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_409],
-            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-    } else {
-        bool destinationExists = SD.exists(destination);
-        const char* overwrite = httpFindHeaderValue(httpHeaderBuffer,
-            HTTP_STRINGS[HTTP_STR_OVERWRITE]);
-        if (destinationExists && (overwrite != 0) &&
-            (toupper((unsigned char)*overwrite) == 'F'))
-        {
-            // Destination already exists, and not overwriting
-            httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_412],
-                HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-        } else {
-            if (destinationExists)
-            {
-                httpPerformDelete(destination, true);
-            }
-            int depth = ((depthValue != 0) && (*depthValue == '0')) ? 0 : -1;
-            if (SD.exists(destination) ||
-                !httpCopyPath(httpURLPath, destination, depth))
-            {
-                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_507],
-                    HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-            } else {
-                httpSendCopyMoveResult(!destinationExists);
-            }
-        }
-    }
-
-    // Close
-    httpFinishConnection();
+    httpPerformCopyMove(false);
 }
 
-void httpPerformDelete(const char* decodedPath, bool isChild)
+void httpPerformDelete()
 {
-    File file = SD.open(decodedPath);
-    if (file)
+    if (!httpPathIsCanonical(httpURLPath) || (strcmp(httpURLPath, "/") == 0))
     {
-        // Recurse directories, and delete all files
-        if (file.isDirectory())
-        {
-            File child = file.openNextFile();
-            while (child)
-            {
-                char childPath[MAX_PATH];
-                if (snprintf(childPath, MAX_PATH, "%s/%s", decodedPath,
-                    child.name()) >= (int)MAX_PATH)
-                {
-                    child.close();
-                } else {
-                    child.close();
-                    httpPerformDelete(childPath, true);
-                }
-                child = file.openNextFile();
-#ifdef HDMI_CDC_OUTPUT
-                hdmiSubLoop();
-#endif
-            }
-            file.close();
-
-            // Remove the empty directory
-            SD.rmdir(decodedPath);
-        } else {
-            file.close();
-
-            // Remove the file
-            SD.remove(decodedPath);
-        }
-    }
-
-    // Return status, and close
-    if (!isChild)
+        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_403],
+            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+        httpFinishConnection();
+    } else if (!SD.exists(httpURLPath))
     {
         httpSendText(HTTP_STRINGS[HTTP_STR_HTTP_204]);
         httpFinishConnection();
+    } else {
+        httpBeginJob();
+        httpWalkAction = HTTP_WALK_DELETE;
+        if (!httpTree.begin(&httpWorkspace.tree, &SD.sdfs, httpURLPath, -1))
+        {
+            httpJobError();
+        }
     }
 }
 
@@ -1676,6 +1916,7 @@ void httpContinuePut(uint8_t* data, size_t size)
         hdmiSubLoop();
 #endif
         httpUploadBytesWritten += bytesWritten;
+        httpProgressDirty = true;
         if (bytesWritten != size)
         {
             // Close the file on write error
@@ -1786,7 +2027,7 @@ void httpFinishAction()
             httpPerformCopy();
             break;
         case HTTP_ACTION_DELETE :
-            httpPerformDelete(httpURLPath, false);
+            httpPerformDelete();
             break;
         default :
             // Unknown action, and close
@@ -1810,6 +2051,7 @@ void httpContinueAction(uint8_t* data, size_t size)
         }
         memcpy(&(httpContentBuffer[httpUploadBytesWritten]), data, bytesWritten);
         httpUploadBytesWritten += bytesWritten;
+        httpProgressDirty = true;
     }
     if (size < httpUploadContentLength)
     {
@@ -1944,6 +2186,10 @@ void httpProcessPacket()
         }
     } else {
         // Find end of the HTTP header
+        httpJobAction = HTTP_ACTION_UNKNOWN;
+        httpOperationStatus[0] = 0;
+        httpOperationPath[0] = 0;
+        httpProgressDirty = true;
         uint8_t* content = (uint8_t*)strnstr((const char*)httpPacketBuffer,
             "\r\n\r\n", httpPacketBufferIndex);
         if (content != 0)
@@ -2164,6 +2410,11 @@ bool httpRefreshPendingBytes(uint8_t connectionId)
 
 void httpResetRequest()
 {
+    httpTree.close();
+    httpCopyFile.close();
+    httpJobPhase = HTTP_JOB_IDLE;
+    httpTxPhase = HTTP_TX_IDLE;
+    httpTxFailed = false;
     if (httpUploadFile)
     {
         httpUploadFile.close();
@@ -2183,7 +2434,8 @@ void httpResetRequest()
 void httpFinishActiveRequest()
 {
     int8_t connectionId = httpActiveConnection;
-    if (connectionId >= 0)
+    if ((connectionId >= 0) &&
+        (httpConnections[connectionId].generation == httpActiveGeneration))
     {
         if (httpConnectionClosed)
         {
@@ -2205,6 +2457,7 @@ void httpServiceClosingConnections()
         http_connection_t* connection = &httpConnections[connectionId];
         if (connection->closing)
         {
+            uint32_t generation = connection->generation;
             if (connection->pendingBytes > 0)
             {
                 size_t size = connection->pendingBytes;
@@ -2221,7 +2474,10 @@ void httpServiceClosingConnections()
                 Serial8.print(HTTP_STRINGS[HTTP_STR_AT_CLOSE]);
                 Serial8.println(connectionId);
                 httpWaitFor(HTTP_STRINGS[HTTP_STR_AT_OK]);
-                httpResetConnection(connectionId);
+                if (connection->generation == generation)
+                {
+                    httpResetConnection(connectionId);
+                }
             }
         }
     }
@@ -2241,6 +2497,9 @@ void httpSelectConnection()
                 (httpConnections[connectionId].pendingBytes > 0))
             {
                 httpActiveConnection = connectionId;
+                httpActiveGeneration = httpConnections[connectionId].generation;
+                // Waiting behind another transfer must not consume this timeout.
+                httpConnections[connectionId].lastProgress = millis();
                 httpNextConnection = (connectionId + 1) % HTTP_MAX_CONNECTIONS;
                 httpResetRequest();
             }
@@ -2256,75 +2515,98 @@ void httpOnTick()
         // of bytes buffered by the ESP. Socket payload is pulled below for one
         // connection at a time.
         httpDrainAtInput();
-        httpServiceClosingConnections();
-        httpSelectConnection();
-        if (httpActiveConnection >= 0)
+        if (httpJobPhase != HTTP_JOB_IDLE)
         {
-            http_connection_t* connection =
-                &httpConnections[httpActiveConnection];
-            if (httpConnectionClosed ||
-                ((millis() - connection->lastProgress) >=
-                    HTTP_REQUEST_TIMEOUT_MS))
+            if (httpConnectionClosed)
             {
-                httpFinishActiveRequest();
-            } else if (connection->pendingBytes > 0)
+                httpAbortJob();
+            }
+            httpServiceJob();
+            if (httpActiveConnection >= 0)
             {
-                size_t capacity;
-                uint8_t* destination;
-                if (httpAction == HTTP_ACTION_UNKNOWN)
+                // Local filesystem work is progress even without socket input.
+                if (httpConnections[httpActiveConnection].generation == httpActiveGeneration)
                 {
-                    capacity = PACKET_BUFFER_SIZE - httpPacketBufferIndex;
-                    destination = httpPacketBuffer + httpPacketBufferIndex;
-                } else {
-                    capacity = PACKET_BUFFER_SIZE;
-                    destination = httpPacketBuffer;
+                    httpConnections[httpActiveConnection].lastProgress = millis();
                 }
-                size_t requested = connection->pendingBytes;
-                if (requested > capacity)
+                if ((httpJobPhase == HTTP_JOB_IDLE) && httpRequestFinished)
                 {
-                    requested = capacity;
+                    httpFinishActiveRequest();
                 }
-                size_t received = httpReceiveData(httpActiveConnection,
-                    destination, requested);
-                if (received == 0)
+            }
+        } else {
+            httpServiceClosingConnections();
+            httpSelectConnection();
+            if (httpActiveConnection >= 0)
+            {
+                http_connection_t* connection =
+                    &httpConnections[httpActiveConnection];
+                if (httpConnectionClosed ||
+                    ((millis() - connection->lastProgress) >=
+                        HTTP_REQUEST_TIMEOUT_MS))
                 {
-                    // A passive +IPD length is a snapshot and can be stale by
-                    // the time the data command is handled. Resynchronise the
-                    // buffered length instead of aborting an active upload.
-                    httpRefreshPendingBytes(httpActiveConnection);
-                    if (httpConnectionClosed)
-                    {
-                        httpFinishActiveRequest();
-                    }
-                } else {
+                    httpFinishActiveRequest();
+                } else if (connection->pendingBytes > 0)
+                {
+                    size_t capacity;
+                    uint8_t* destination;
                     if (httpAction == HTTP_ACTION_UNKNOWN)
                     {
-                        httpPacketBufferIndex += received;
-                        uint8_t* headerEnd = (uint8_t*)strnstr(
-                            (const char*)httpPacketBuffer, "\r\n\r\n",
-                            httpPacketBufferIndex);
-                        if (headerEnd != 0)
+                        capacity = PACKET_BUFFER_SIZE - httpPacketBufferIndex;
+                        destination = httpPacketBuffer + httpPacketBufferIndex;
+                    } else {
+                        capacity = PACKET_BUFFER_SIZE;
+                        destination = httpPacketBuffer;
+                    }
+                    size_t requested = connection->pendingBytes;
+                    if (requested > capacity)
+                    {
+                        requested = capacity;
+                    }
+                    size_t received = httpReceiveData(httpActiveConnection,
+                        destination, requested);
+                    if (received == 0)
+                    {
+                        // A passive +IPD length is a snapshot and can be stale by
+                        // the time the data command is handled. Resynchronise the
+                        // buffered length instead of aborting an active upload.
+                        httpRefreshPendingBytes(httpActiveConnection);
+                        if (httpConnectionClosed)
                         {
-                            httpProcessPacket();
-                            httpPacketBufferIndex = 0;
-                        } else if (httpPacketBufferIndex >= PACKET_BUFFER_SIZE)
-                        {
-                            httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_413],
-                                HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
-                            httpFinishConnection();
+                            httpFinishActiveRequest();
                         }
                     } else {
-                        httpPacketBufferIndex = received;
-                        httpProcessPacket();
-                        httpPacketBufferIndex = 0;
-                    }
-                    if (httpRequestFinished || httpConnectionClosed)
-                    {
-                        httpFinishActiveRequest();
+                        if (httpAction == HTTP_ACTION_UNKNOWN)
+                        {
+                            httpPacketBufferIndex += received;
+                            uint8_t* headerEnd = (uint8_t*)strnstr(
+                                (const char*)httpPacketBuffer, "\r\n\r\n",
+                                httpPacketBufferIndex);
+                            if (headerEnd != 0)
+                            {
+                                httpProcessPacket();
+                                httpPacketBufferIndex = 0;
+                            } else if (httpPacketBufferIndex >= PACKET_BUFFER_SIZE)
+                            {
+                                httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_413],
+                                    HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+                                httpFinishConnection();
+                            }
+                        } else {
+                            httpPacketBufferIndex = received;
+                            httpProcessPacket();
+                            httpPacketBufferIndex = 0;
+                        }
+                        if ((httpJobPhase == HTTP_JOB_IDLE) &&
+                            (httpRequestFinished || httpConnectionClosed))
+                        {
+                            httpFinishActiveRequest();
+                        }
                     }
                 }
             }
         }
+        httpRefreshLiveStatus();
     }
 }
 
@@ -2430,6 +2712,26 @@ void httpStartServer()
 
 void httpStopServer()
 {
+    // Finish cancellation before callers can reuse the menu scratch storage.
+    // NOTE: The menu ROM waits for its redraw acknowledgement during Stop.
+    httpAbortJob();
+    while ((httpJobPhase != HTTP_JOB_IDLE) || (httpTxPhase != HTTP_TX_IDLE))
+    {
+        httpDrainAtInput();
+        if (httpJobPhase != HTTP_JOB_IDLE)
+        {
+            httpServiceJob();
+        } else {
+            // Finish an in-flight ESP payload before sending another command.
+            httpServiceSend();
+#ifdef HDMI_CDC_OUTPUT
+            hdmiSubLoop();
+#endif
+        }
+    }
+    httpTree.close();
+    httpCopyFile.close();
+    httpJobPhase = HTTP_JOB_IDLE;
     if (httpEnabled)
     {
         Serial8.println(HTTP_STRINGS[HTTP_STR_AT_SERVER_STOP]);
@@ -2445,6 +2747,11 @@ void httpStopServer()
     }
     httpServerStatus[0] = 0;
     httpEnabled = false;
+    httpJobAction = HTTP_ACTION_UNKNOWN;
+    httpOperationStatus[0] = 0;
+    httpOperationPath[0] = 0;
+    httpProgressDirty = false;
+    httpTxFailed = false;
     httpAction = HTTP_ACTION_UNKNOWN;
     httpPutBytesTransferred = 0;
     httpGetBytesTransferred = 0;
