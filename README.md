@@ -393,19 +393,34 @@ with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a
 ### USBHost_t36 library patches
 
 The project uses three fixes to the USBHost_t36 library bundled with the Teensy core.
-Preview and apply them from the repository root:
+Preview, apply and verify them from the repository root using Python 3.
+On Windows (PowerShell or Command Prompt):
 
 ```powershell
-python tools/patch_usbhost_t36.py
-python tools/patch_usbhost_t36.py --apply
-python tools/patch_usbhost_t36.py --check
+py -3 tools/patch_usbhost_t36.py
+py -3 tools/patch_usbhost_t36.py --apply
+py -3 tools/patch_usbhost_t36.py --check
 ```
 
+On Linux:
+
+```sh
+python3 tools/patch_usbhost_t36.py
+python3 tools/patch_usbhost_t36.py --apply
+python3 tools/patch_usbhost_t36.py --check
+```
+
+On Linux you can also run `./tools/patch_usbhost_t36.py` directly. On Windows,
+use `python` instead of `py -3` if your Python 3 installation has no `py` launcher.
+
 The script selects the USBHost_t36 library from the newest installed Teensy core
-and prints its path. It saves original files beside them with a `.zxteensy-hdmi.bak`
-suffix and preserves fixes that are already applied. Use `--library PATH` for a
-different Arduino installation or to select an older core. Reapply after updating
-or reinstalling the core, then compile cleanly.
+and prints its path. It searches `%LOCALAPPDATA%\Arduino15` on Windows and
+`~/.arduino15` on Linux, or the data directory set by `ARDUINO_DIRECTORIES_DATA`.
+It saves original files beside them with a `.zxteensy-hdmi.bak` suffix, preserves
+the files' line endings, and preserves fixes that are already applied. Use
+`--library "PATH"` to specify the USBHost_t36 directory for a different Arduino
+installation or to select an older core; quote paths containing spaces. Reapply
+after updating or reinstalling the core, then compile cleanly.
 
 * In `serial.cpp`, retain the busy flag when queuing a partial packet. Otherwise
   a subsequent write can overwrite a buffer while its USB transfer is active.

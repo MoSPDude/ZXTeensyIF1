@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Preview/apply the USBHost_t36 fixes used by ZXTeensyIF1.
 
 By default, use the library bundled with the newest installed Teensy core.
@@ -9,11 +10,26 @@ import argparse
 import difflib
 import os
 from pathlib import Path
+import sys
+
+
+def arduino_data_directory():
+    configured = os.environ.get("ARDUINO_DIRECTORIES_DATA")
+    if configured:
+        return Path(configured).expanduser()
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "Arduino15"
+        profile = Path(os.environ.get("USERPROFILE", str(Path.home())))
+        return profile / "AppData" / "Local" / "Arduino15"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Arduino15"
+    return Path.home() / ".arduino15"
 
 
 def find_library():
-    hardware = Path(os.environ.get("USERPROFILE", str(Path.home()))) / \
-        "AppData/Local/Arduino15/packages/teensy/hardware/avr"
+    hardware = arduino_data_directory() / "packages" / "teensy" / "hardware" / "avr"
     libraries = []
     for library in hardware.glob("*/libraries/USBHost_t36"):
         if not library.is_dir():
@@ -90,17 +106,20 @@ def main():
     mode.add_argument("--check", action="store_true")
     args = parser.parse_args()
     try:
-        library = args.library if args.library is not None else find_library()
-    except FileNotFoundError as error:
+        library = args.library.expanduser() if args.library is not None else find_library()
+    except OSError as error:
         parser.error(str(error))
     print("USBHost_t36 library: " + str(library))
     changes = []
     # Validate both files before writing either of them.
     for name, patch in (("ehci.cpp", patch_ehci), ("serial.cpp", patch_serial)):
         path = library / name
-        original = path.read_bytes()
-        source = original.decode("utf-8").replace("\r\n", "\n")
-        updated = patch(source)
+        try:
+            original = path.read_bytes()
+            source = original.decode("utf-8").replace("\r\n", "\n")
+            updated = patch(source)
+        except (OSError, ValueError) as error:
+            parser.error("Cannot patch %s: %s" % (path, error))
         if updated != source:
             newline = "\r\n" if b"\r\n" in original else "\n"
             changes.append((path, original, updated.replace("\n", newline).encode("utf-8")))
@@ -114,9 +133,12 @@ def main():
     elif args.apply:
         for path, original, updated in changes:
             backup = path.with_name(path.name + ".zxteensy-hdmi.bak")
-            if not backup.exists():
-                backup.write_bytes(original)
-            path.write_bytes(updated)
+            try:
+                if not backup.exists():
+                    backup.write_bytes(original)
+                path.write_bytes(updated)
+            except OSError as error:
+                parser.error("Cannot update %s: %s" % (path, error))
         print("Updated %d USBHost_t36 file(s)." % len(changes))
     elif changes:
         print("Preview only. Run again with --apply to update the installed library.")
