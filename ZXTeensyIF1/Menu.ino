@@ -136,7 +136,6 @@ typedef enum {
 // Configuration data
 cfg_data_t cfgData;
 bool menuConfigChanged = false;
-bool menuHasUpdateFw = false;
 bool menuUnlockDrives = false;
 
 // Menu structure
@@ -2409,6 +2408,16 @@ char* menuGenerateAbout(char* ptr)
         MENU_STRINGS[STRING_ABOUT_HDMI_CDC_OUTPUT], 0);
 #endif
 
+    // Add firmware update option, if available
+    File tmpFile = SD.open(FWUPDATE_HEX_PATH, FILE_READ);
+    if (tmpFile)
+    {
+        tmpFile.close();
+        ptr = menuInsertSpacer(ptr);
+        ptr = menuInsertSetting(MENU_ACTION_UPDATE_FW, 0, ptr,
+            MENU_STRINGS[STRING_UPDATE_FW], 0);
+    }
+
     // Load about text, using the debug buffer
     menuHasDebug = false;
     memset(menuDebugBuffer, 0, MENU_DEBUG_SIZE);
@@ -2418,7 +2427,7 @@ char* menuGenerateAbout(char* ptr)
         txtFile.readBytes(menuDebugBuffer, MENU_DEBUG_SIZE);
         txtFile.close();
     }
-    ptr = menuInsertSetting(MENU_ACTION_TOP_MENU, 0, ptr, "", 0);
+    ptr = menuInsertSpacer(ptr);
     ptr = menuGenerateDebug(ptr);
     memset(menuDebugBuffer, 0, MENU_DEBUG_SIZE);
     return ptr;
@@ -2446,20 +2455,8 @@ char* menuGenerateMain(char* ptr)
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_DISABLE,
         ptr, MENU_STRINGS[STRING_DISABLE], 0);
 
-    // Add firmware update option, if available
-    File tmpFile = SD.open(FWUPDATE_HEX_PATH, FILE_READ);
-    if (tmpFile)
-    {
-        menuHasUpdateFw = true;
-        tmpFile.close();
-        ptr = menuInsertSpacer(ptr);
-        ptr = menuInsertSetting(MENU_ACTION_UPDATE_FW, 0, ptr,
-            MENU_STRINGS[STRING_UPDATE_FW], 0);
-    } else {
-        menuHasUpdateFw = false;
-    }
-
     // Add about, debug and status
+    ptr = menuInsertSpacer(ptr);
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_OPEN_ABOUT,
         ptr, MENU_STRINGS[STRING_OPEN_ABOUT], 0);
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_OPEN_DEBUG,
@@ -2530,7 +2527,8 @@ void menuGenerateBrowserHeader()
     menuHeaderPtr[pos] = 0;
 }
 
-void menuGenerate()
+// Render menus from flash to leave RAM1 available for bus handling and USB storage.
+FLASHMEM __attribute__((noinline)) void menuGenerate()
 {
     // Reset the menu dimensions
     menuEntries = 0;
@@ -2988,14 +2986,6 @@ bool menuPerformSelection(uint8_t index)
                 menuSaveConfiguration();
             }
             break;
-        case MENU_ACTION_UPDATE_FW :
-            // Perform firmware update, if available
-            if (menuHasUpdateFw)
-            {
-                menuAction = MENU_ACTION_UPDATE_FW;
-                return true;
-            }
-            break;
         case MENU_ACTION_NTP_TZ :
             wifiNtpTz = (uint8_t)entryIndex;
             menuConfigChanged = true;
@@ -3338,6 +3328,7 @@ bool menuPerformSelection(uint8_t index)
             menuConfigChanged = true;
             menuSaveConfiguration();
             return true;
+        case MENU_ACTION_UPDATE_FW :
         case MENU_ACTION_IN_GAME_EXIT :
         case MENU_ACTION_IN_GAME_EXIT_TAPE :
         case MENU_ACTION_IN_GAME_EXIT_BASIC :

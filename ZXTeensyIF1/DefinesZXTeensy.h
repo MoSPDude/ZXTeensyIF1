@@ -36,6 +36,7 @@
 #define STATE_POKE_SLOT (STATE_SLOT_COUNT - 1)
 
 #define FWUPDATE_HEX_PATH "ZXTEENSY.HEX"
+#define PICOUPDATE_UF2_PATH "Pico2Hdmi.ino.uf2"
 #define MODEM_URL_PATH ((const char*)F("\"glasstty.com\",6502"))
 
 // Run the Teensy 4.1 with slight overclock at 720MHz

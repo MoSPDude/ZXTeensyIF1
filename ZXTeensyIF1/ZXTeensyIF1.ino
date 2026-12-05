@@ -667,6 +667,8 @@ USBHIDParser usbHidParser2(usbHost);
 MouseController usbMouse(usbHost);
 JoystickController usbJoystick(usbHost);
 KeyboardController usbKeyboard(usbHost);
+USBDrive usbDrive(usbHost);
+USBFilesystem usbFs(usbHost);
 volatile bool usbPresent = false;
 volatile bool usbEnabled = false;
 volatile bool gamepadButtons = false;
@@ -676,6 +678,7 @@ volatile uint32_t mouseY = 0;
 volatile uint8_t mouseBtn = 0;
 volatile bool joystickPresent = false;
 volatile uint8_t joystickData = 0;
+volatile bool usbFsInserted = false;
 
 // Tape player
 TzxPlayerZXTeensy tzxPlayer;
@@ -3813,6 +3816,33 @@ FASTRUN void loop()
                 joystickPresent = true;
                 usbJoystick.joystickDataClear();
             }
+            if (usbFs)
+            {
+                if (!usbFsInserted)
+                {
+                    usbFsInserted = true;
+
+                    // Detect the Pico2 in BOOTSEL mode using USB IDs, instead of the
+                    // volume label, as getVolumeLabel returns false due to ARCHIVE
+                    // attribute
+                    if (IS_ROM_PAGED(ROM_MENU))
+                    {
+                        if ((usbFs.idVendor() == 0x2E8A) &&
+                            (usbFs.idProduct() == 0x000F))
+                        {
+                            usbPicoUpdate();
+                        }
+                        menuRedraw = true;
+                    }
+                }
+            } else if (usbFsInserted)
+            {
+                usbFsInserted = false;
+                if (IS_ROM_PAGED(ROM_MENU))
+                {
+                    menuRedraw = true;
+                }
+            }
         }
     }
 }
@@ -3888,6 +3918,38 @@ void usbKeyboardReleased(int key)
         }
         joystickData = data;
         joystickPresent = true;
+    }
+}
+
+void usbPicoUpdate()
+{
+    // Copy the Pico2Hdmi firmware over to the Pico2
+    File inFile = SD.open(PICOUPDATE_UF2_PATH, FILE_READ);
+    if (inFile)
+    {
+        File outFile = usbFs.open(PICOUPDATE_UF2_PATH, FILE_WRITE_BEGIN);
+        if (outFile)
+        {
+            uint8_t buf[512];
+            while (inFile.available())
+            {
+                size_t n = inFile.read(buf, sizeof(buf));
+                outFile.write(buf, n);
+            }
+            outFile.close();
+
+            // Wait for the Pico2 to disconnect
+            elapsedMillis usbWait;
+            while (usbFs && (usbWait < 400))
+            {
+                usbHost.Task();
+                delay(1);
+            }
+
+            // Done
+            menuPrintDebug(false, F_CSTR("Pico2 updated"));
+        }
+        inFile.close();
     }
 }
 

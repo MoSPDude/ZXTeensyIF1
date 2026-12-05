@@ -318,11 +318,13 @@ a ZXC3 Flash cartridge.
 ## Firmware
 
 * Teensy 4.1
-    * Use Teensyloader to flash `ZXTEENSY.hex` to a new Teensy 4.1
-        * Updates can then be done from SD Card in the Menu
+    * On PC, use Teensyloader to flash `ZXTEENSY.hex` to a new Teensy 4.1
+    * On ZXTeensyIF1, copy `ZXTEENSY.hex` to the SD card, then updates
+      can be done from the About menu screen
 * Pico 2 for HDMI A/V output
-    * Hold BOOTSEL and connect the Pico 2, then copy `Pico2Hdmi/Pico2Hdmi.ino.uf2` to the "RP2350" drive
-        * Updates continue to have to be done manually
+    * On PC, hold BOOTSEL and connect the Pico 2, then copy `Pico2Hdmi/Pico2Hdmi.ino.uf2` to the "RP2350" drive
+    * On ZXTeensyIF1, copy `Pico2Hdmi.ino.uf2` to the SD card, then hold
+      BOOTSEL and power on (or connect the Pico 2) into the Menu ROM
 
 ### Build information
 
