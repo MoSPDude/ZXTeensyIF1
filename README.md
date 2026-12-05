@@ -320,14 +320,14 @@ sda, mount the HDF image as DivMMC sdb, boot Esxdos from the SD card, and load B
 ### Build information
 
 The committed `ZXTEENSY.hex` and `Pico2Hdmi/Pico2Hdmi.ino.uf2` were built with
-`--clean` on 4th December 2026 using Arduino CLI 1.2.0 and these board packages:
+`--clean` on 5th December 2026 using Arduino CLI 1.2.0 and these board packages:
 
 | Firmware | Board package | Version | GCC version |
 | --- | --- | --- | --- |
 | ZXTeensyIF1 | Teensy (`teensy:avr`) | 1.62.0 | 15.2.1 |
 | Pico2Hdmi | Earle Philhower's Arduino-Pico (`rp2040:rp2040`) | 6.4.0 | 16.1.0 |
 
-The Teensy image contains firmware version `20261204`, with `HDMI_CDC_OUTPUT`
+The Teensy image contains firmware version `20261205`, with `HDMI_CDC_OUTPUT`
 and `HDMI_CDC_ULA_128K` enabled for 128K ULA timing.
 
 Arduino selected the following library versions for those builds:
@@ -356,8 +356,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:190176, data:137092, headers:8600   free for files:7790596
-   RAM1: variables:307232, code:185848, padding:10760   free for local variables:20448
+  FLASH: code:190416, data:137092, headers:8360   free for files:7790596
+   RAM1: variables:307232, code:186088, padding:10520   free for local variables:20448
    RAM2: variables:494464  free for malloc/new:29824
 ```
 

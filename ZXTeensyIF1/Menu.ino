@@ -587,11 +587,11 @@ char* menuInsertInGameStatus(char* ptr)
             uint8_t fileSector;
             if (mdrCartridge.getCurrentFileSector(&fileSector))
             {
-                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s %u: %u",
+                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s \"m\";%u: %u",
                     (mdrCartridge.isMotorOn() ? "[*]" : "[o]"),
                     mdrDrive, fileSector);
             } else {
-                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s %u",
+                snprintf(mdrLabel, (MENU_STR_LEN + 1), " \x14 %s \"m\";%u: -",
                     (mdrCartridge.isMotorOn() ? "[*]" : "[o]"),
                     mdrDrive);
             }
