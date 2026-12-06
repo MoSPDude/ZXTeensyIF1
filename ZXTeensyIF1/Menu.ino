@@ -619,7 +619,7 @@ char* menuInsertInGameStatus(char* ptr)
                 (mdrCartridge.isMotorOn() ? "[*]" : "[o]"),
                 mdrDrive, fileSector);
         } else {
-            mdrLabel[MENU_STR_LEN] = 0;
+            mdrLabel[0] = 0;
         }
         if (snprintf(label, (MENU_STR_LEN + 1), " >%s%s", dskLabel, mdrLabel)
             >= (MENU_STR_LEN + 1))

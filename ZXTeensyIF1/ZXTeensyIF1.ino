@@ -3825,6 +3825,7 @@ FASTRUN void loop()
                 usbJoystick.joystickDataClear();
             }
         }
+
         // Storage stays available independently of Kempston input settings.
         // Count the driver's connection changes even when removal and insertion
         // occur between polls, so a job cannot continue on replacement media.
