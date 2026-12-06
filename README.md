@@ -384,8 +384,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:208456, data:139776, headers:9140   free for files:7769092
-   RAM1: variables:310848, code:163512, padding:328   free for local variables:49600
+  FLASH: code:208608, data:139776, headers:8988   free for files:7769092
+   RAM1: variables:310848, code:163656, padding:184   free for local variables:49600
    RAM2: variables:495584  free for malloc/new:28704
 ```
 
@@ -413,6 +413,11 @@ line); this setting describes the hardware ULA, including when running 48K BASIC
 The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, and AY, generating
 video and sound over HDMI. Beeper sound is averaged into packets of 44.1 kHz unsigned
 8-bit beeper PCM, and sent to the Pico.
+
+The firmware overrides the core's weak `yield()` to service HDMI during library
+waits, including USB storage and SDIO transfers. It retains the core's serial and
+EventResponder dispatch and keeps yielded HDMI service out of filesystem tasks
+and interrupt context.
 
 I have been using this, and a joypad, with a 4 port USB hub - if you find problems
 with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a

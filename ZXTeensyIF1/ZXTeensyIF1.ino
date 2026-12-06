@@ -801,6 +801,7 @@ uint32_t hdmiCdcAudioWaitCycles = 0;
 volatile uint32_t hdmiCdcAudioOverflows = 0;
 volatile uint32_t hdmiCdcAudioLateSamples = 0;
 bool hdmiCdcLastPacketWasAudio = false;
+bool hdmiCdcYieldActive = false;
 volatile bool hdmiCdcConnected = false;
 volatile uint8_t hdmiCdcUlaPlusRegister = 0;
 volatile uint8_t hdmiCdcUlaPlusMode = 0;
@@ -851,6 +852,7 @@ inline void stateOnTick() __attribute__((always_inline, optimize("O3")));
 FASTRUN void subLoop() __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void hdmiSubLoop() __attribute__((hot, optimize("O3")));
 FASTRUN void hdmiCdcOnTick() __attribute__((hot, optimize("O3")));
+void hdmiOnYield() __attribute__((noinline));
 #endif
 
 // Optimised functions used by ISR
@@ -1467,7 +1469,7 @@ inline __attribute__((always_inline, optimize("O3"))) HdmiCdcBeeperSnapshot hdmi
     return snapshot;
 }
 
-inline __attribute__((optimize("O3"))) void hdmiCdcWritePacket()
+__attribute__((noinline, optimize("O3"))) void hdmiCdcWritePacket()
 {
     for (size_t i = 0; i < CDC_PACKET_SIZE; ++i)
     {
@@ -1475,7 +1477,13 @@ inline __attribute__((optimize("O3"))) void hdmiCdcWritePacket()
 
         // Perform regular work
         // NOTE: Keep foreground services running between USB bytes
-        subLoop();
+        // Yielded service must not re-enter filesystem or USB host tasks.
+        if (hdmiCdcYieldActive)
+        {
+            hdmiCdcSampleAudio();
+        } else {
+            subLoop();
+        }
     }
 }
 
@@ -1528,7 +1536,7 @@ inline __attribute__((optimize("O3"))) void hdmiCdcBegin()
     hdmiCdc.write(hdmiCdcOutputPacket, CDC_PACKET_SIZE);
 }
 
-inline __attribute__((optimize("O3"))) void hdmiCdcSampleAudio()
+__attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
 {
     if (!hdmiCdcConnected ||
         ((ARM_DWT_CYCCNT - hdmiCdcAudioCycleCount) < hdmiCdcAudioWaitCycles))
@@ -3375,6 +3383,17 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
 }
 
 #ifdef HDMI_CDC_OUTPUT
+// Drain captured video while libraries yield to foreground services.
+void hdmiOnYield()
+{
+    if (hdmiCdcConnected && !hdmiCdcYieldActive)
+    {
+        hdmiCdcYieldActive = true;
+        hdmiSubLoop();
+        hdmiCdcYieldActive = false;
+    }
+}
+
 FASTRUN void hdmiSubLoop()
 {
     // NOTE: Reset handling and HDMI sends stay outside subLoop so a packet
@@ -3384,7 +3403,10 @@ FASTRUN void hdmiSubLoop()
     if (usbEnabled && !isGlobalStateReset() && !active)
     {
         active = true;
-        usbHost.Task();
+        if (!hdmiCdcYieldActive)
+        {
+            usbHost.Task();
+        }
         if (hdmiCdc)
         {
             if (hdmiCdcConnected)
