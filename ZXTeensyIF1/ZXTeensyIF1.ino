@@ -2224,7 +2224,7 @@ FLASHMEM void startup_middle_hook()
     systick_millis_count = 300;
 }
 
-void setup()
+FLASHMEM __attribute__((noinline)) void setup()
 {
     // Apply slight overclock
     set_arm_clock(TEENSY_CLK_FREQ);
@@ -2448,7 +2448,7 @@ bool loadZXC2RomFile(File RomFile)
     return zxC2Present;
 }
 
-void saveZXC3RomFile(const char* filePath)
+FLASHMEM __attribute__((noinline)) void saveZXC3RomFile(const char* filePath)
 {
     bool result = false;
     File saveFile = SD.open(filePath, FILE_WRITE_BEGIN);
@@ -2471,7 +2471,7 @@ void saveZXC3RomFile(const char* filePath)
     }
 }
 
-void saveMldRomFile(const char* filePath)
+FLASHMEM __attribute__((noinline)) void saveMldRomFile(const char* filePath)
 {
     bool result = false;
     File saveFile = SD.open(filePath, FILE_WRITE_BEGIN);
@@ -2618,7 +2618,7 @@ bool loadMldRomFile(File RomFile)
     return mldPresent;
 }
 
-bool loadSnapshotFile(File RomFile, bool isSnaFile)
+FLASHMEM __attribute__((noinline)) bool loadSnapshotFile(File RomFile, bool isSnaFile)
 {
     // Convert the Z80 snapshot into a loader ROM, in the DivMMC RAM area
     if (RomFile)
@@ -2705,7 +2705,7 @@ void resetEspWifi()
     wifiNtpEnabled = false;
 }
 
-void handleStateResetEntry()
+FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
 {
 #ifdef DEBUG_OUTPUT
     if (afterFirstReset)
@@ -2998,7 +2998,7 @@ void handleHardStateReset()
     menuEnterOnReset = true;
 }
 
-void handleStateReset()
+FLASHMEM __attribute__((noinline)) void handleStateReset()
 {
     // Clear any pending NMI
     nmiPending = false;

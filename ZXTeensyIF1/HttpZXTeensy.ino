@@ -1719,7 +1719,7 @@ void httpServiceJob()
 #endif
 }
 
-void httpPerformCopyMove(bool move)
+FLASHMEM __attribute__((noinline)) void httpPerformCopyMove(bool move)
 {
     char destination[MAX_PATH];
     const char* depthValue = httpFindHeaderValue(httpHeaderBuffer,
@@ -2524,7 +2524,7 @@ void httpOnTick()
     }
 }
 
-void httpStartServer()
+FLASHMEM __attribute__((noinline)) void httpStartServer()
 {
     httpStopServer();
     if (!httpEnabled)
@@ -2624,7 +2624,7 @@ void httpStartServer()
     }
 }
 
-void httpStopServer()
+FLASHMEM __attribute__((noinline)) void httpStopServer()
 {
     // Finish cancellation before callers can reuse the menu scratch storage.
     // NOTE: The menu ROM waits for its redraw acknowledgement during Stop.

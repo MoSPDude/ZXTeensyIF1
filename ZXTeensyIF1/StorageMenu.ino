@@ -70,7 +70,7 @@ char* menuStorageControls(char* ptr)
 }
 
 // Keep menu rendering in instruction RAM when called by menuGenerate.
-__attribute__((noinline)) char* menuStorageMenu(char* ptr)
+FLASHMEM __attribute__((noinline)) char* menuStorageMenu(char* ptr)
 {
     bool progress = (menuCurrent == MENU_TYPE_FILE_PROGRESS);
     bool finished = (progress && (httpWorkspace.phase == FILE_DONE));
@@ -138,7 +138,7 @@ __attribute__((noinline)) char* menuStorageMenu(char* ptr)
     return ptr;
 }
 
-void menuStorageStart(bool remove)
+FLASHMEM __attribute__((noinline)) void menuStorageStart(bool remove)
 {
     file_manager_state_t& state = fileManagerState;
     if (remove)
@@ -194,7 +194,7 @@ void menuStorageStart(bool remove)
     }
 }
 
-void menuStorageSelect(uint32_t action)
+FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
 {
     file_manager_state_t& state = fileManagerState;
     state.message = 0;

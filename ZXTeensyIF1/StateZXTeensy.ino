@@ -225,7 +225,7 @@ bool stateReadFile(uint8_t slot, const char* filename,
     return success;
 }
 
-bool statePreparePreview(uint8_t slot)
+FLASHMEM bool statePreparePreview(uint8_t slot)
 {
     bool success = false;
     if ((slot < STATE_SLOT_COUNT) && stateReadDeviceData(slot))
@@ -392,7 +392,7 @@ void stateCloseOtherHandles()
     beginSdfsSd();
 }
 
-bool stateBeginSave(uint8_t slot)
+FLASHMEM __attribute__((noinline)) bool stateBeginSave(uint8_t slot)
 {
     if (!stateSaveActive && (slot < STATE_SLOT_COUNT))
     {
@@ -476,7 +476,7 @@ uint8_t stateBankForBlock(uint8_t block)
     return stateSave128 ? block : banks48[block];
 }
 
-void stateResumeClosedDevices()
+FLASHMEM void stateResumeClosedDevices()
 {
     if (dskEnabled)
     {
@@ -506,7 +506,7 @@ void stateDeleteSlot(uint8_t slot)
     }
 }
 
-void stateFinishSave(bool success)
+FLASHMEM __attribute__((noinline)) void stateFinishSave(bool success)
 {
     stateSaveFile.close();
     if (success)
@@ -572,7 +572,7 @@ void stateFinishSave(bool success)
     menuRedraw = true;
 }
 
-inline void stateApplyConfiguration()
+FLASHMEM void stateApplyConfiguration()
 {
     // Restore the configuration
     divMmcState.present = stateRestoreDevice.divMmcPresent;
@@ -608,7 +608,7 @@ inline void stateApplyConfiguration()
     cfgData.cfgName[0] = 0;
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void stateApplyDeviceData()
+FLASHMEM __attribute__((noinline, optimize("O3"))) void stateApplyDeviceData()
 {
     // Restore the enable flags
     dskEnabled = stateRestoreDevice.dskEnabled;
@@ -704,7 +704,7 @@ inline __attribute__((always_inline, optimize("O3"))) void stateApplyDeviceData(
     updateDivMmcRamPtrs();
 }
 
-bool stateReadDeviceData(uint8_t slot)
+FLASHMEM bool stateReadDeviceData(uint8_t slot)
 {
     // Validate the header of the saved device-state image
     if (stateReadFile(slot, STATE_FILE_NAMES[STATE_FILE_DEVICE],
@@ -738,7 +738,7 @@ void stateLoaderFinished(bool onPageOut)
     }
 }
 
-bool stateLoadOnStartup()
+FLASHMEM bool stateLoadOnStartup()
 {
     bool restored = false;
     if ((stateActiveSlot >= 0) && (stateActiveSlot < STATE_SLOT_COUNT) &&

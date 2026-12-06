@@ -1131,7 +1131,7 @@ void TzxPlayerZXTeensy::jumpRelative(int16_t target)
     }
 }
 
-void TzxPlayerZXTeensy::scanTape(char (*tapeMarkNames)[MENU_STR_LEN])
+FLASHMEM void TzxPlayerZXTeensy::scanTape(char (*tapeMarkNames)[MENU_STR_LEN])
 {
     doScanTape(false, false, 0, tapeMarkNames);
 }
@@ -1195,7 +1195,7 @@ void TzxPlayerZXTeensy::manageTape(bool reload)
     }
 }
 
-void TzxPlayerZXTeensy::seek(uint8_t index)
+FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::seek(uint8_t index)
 {
     if (index < tapeMarkCount)
     {
@@ -1211,7 +1211,7 @@ void TzxPlayerZXTeensy::seek(uint8_t index)
     }
 }
 
-bool TzxPlayerZXTeensy::begin(char* fileName, volatile uint8_t* buffer, size_t length,
+FLASHMEM __attribute__((noinline)) bool TzxPlayerZXTeensy::begin(char* fileName, volatile uint8_t* buffer, size_t length,
     bool is48k)
 {
     // Ensure the player is reset
@@ -1271,7 +1271,7 @@ bool TzxPlayerZXTeensy::begin(char* fileName, volatile uint8_t* buffer, size_t l
     return enabled;
 }
 
-bool TzxPlayerZXTeensy::reopen(char* fileName)
+FLASHMEM __attribute__((noinline)) bool TzxPlayerZXTeensy::reopen(char* fileName)
 {
     if (tapeFile || (tapeLength <= BUFFER_SIZE))
     {
@@ -1285,12 +1285,12 @@ bool TzxPlayerZXTeensy::reopen(char* fileName)
     return false;
 }
 
-void TzxPlayerZXTeensy::close()
+FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::close()
 {
     tapeFile.close();
 }
 
-void TzxPlayerZXTeensy::end()
+FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::end()
 {
     isPlaying = false;
     isPaused = false;

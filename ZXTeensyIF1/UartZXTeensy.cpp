@@ -8,7 +8,7 @@ static const uint32_t UART_BAUD_RATES[] = {
     10368000, 11520000
 };
 
-void UartZXTeensy::begin(uint8_t baudRate, const char* modemUrl)
+FLASHMEM __attribute__((noinline)) void UartZXTeensy::begin(uint8_t baudRate, const char* modemUrl)
 {
     if (!enabled)
     {
@@ -47,7 +47,7 @@ void UartZXTeensy::begin(uint8_t baudRate, const char* modemUrl)
     }
 };
 
-void UartZXTeensy::end(bool hasReset)
+FLASHMEM __attribute__((noinline)) void UartZXTeensy::end(bool hasReset)
 {
     if (enabled)
     {

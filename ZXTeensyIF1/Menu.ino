@@ -262,21 +262,21 @@ DMAMEM char menuDebugBuffer[MENU_DEBUG_SIZE];
 volatile size_t menuDebugIndex = 0;
 volatile bool menuHasDebug = false;
 
-bool menuSkipNextEntry()
+FLASHMEM bool menuSkipNextEntry()
 {
     uint8_t entryIndex = menuRenderSourceEntry++;
     return (menuRenderSkipEnabled && (entryIndex >= menuRenderSkipStart) &&
         (entryIndex < menuRenderSkipEnd));
 }
 
-void menuInsertEntry(menu_action_t action, uint32_t index)
+FLASHMEM void menuInsertEntry(menu_action_t action, uint32_t index)
 {
     menu[menuEntries].action = action;
     menu[menuEntries].index = index;
     ++menuEntries;
 }
 
-char* menuInsertLineEnd(char* ptr)
+FLASHMEM char* menuInsertLineEnd(char* ptr)
 {
     if (menuPageLine < (MENU_PAGE_ENTRY_COUNT - 1))
     {
@@ -290,7 +290,7 @@ char* menuInsertLineEnd(char* ptr)
     return (ptr + 1);
 }
 
-char* menuInsertFileIcon(icon_type_t icon, char* ptr)
+FLASHMEM char* menuInsertFileIcon(icon_type_t icon, char* ptr)
 {
     if (icon != ICON_TYPE_NONE)
     {
@@ -331,7 +331,7 @@ char* menuInsertFileIcon(icon_type_t icon, char* ptr)
     return ptr;
 }
 
-char* menuInsertSettingIcon(menu_action_t action, uint32_t index, char* ptr, const char* label,
+FLASHMEM char* menuInsertSettingIcon(menu_action_t action, uint32_t index, char* ptr, const char* label,
     const char icon)
 {
     if (!menuSkipNextEntry())
@@ -359,24 +359,24 @@ char* menuInsertSettingIcon(menu_action_t action, uint32_t index, char* ptr, con
     return ptr;
 }
 
-char* menuInsertSetting(menu_action_t action, uint32_t index, char* ptr, const char* label,
+FLASHMEM char* menuInsertSetting(menu_action_t action, uint32_t index, char* ptr, const char* label,
     bool checked)
 {
     return menuInsertSettingIcon(action, index, ptr, label, (checked ? CHAR_TICK : CHAR_BORDER));
 }
 
-char* menuInsertBack(menu_action_t action, uint32_t index, char* ptr, const char* label)
+FLASHMEM char* menuInsertBack(menu_action_t action, uint32_t index, char* ptr, const char* label)
 {
     return menuInsertSettingIcon(action, index, ptr, label, CHAR_BACK);
 }
 
-char* menuInsertSpacer(char* ptr)
+FLASHMEM char* menuInsertSpacer(char* ptr)
 {
     return menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP,
         ptr, "", 0);
 }
 
-char* menuInsertEject(menu_action_t action, uint32_t index, char* ptr, const char driveIcon,
+FLASHMEM char* menuInsertEject(menu_action_t action, uint32_t index, char* ptr, const char driveIcon,
     const char* drive, const bool locked, const char* path)
 {
     char icon[4];
@@ -443,7 +443,7 @@ char* menuInsertEject(menu_action_t action, uint32_t index, char* ptr, const cha
     return menuInsertSetting(action, index, ptr, label, false);
 }
 
-char* menuInsertMdrEject(char* ptr)
+FLASHMEM char* menuInsertMdrEject(char* ptr)
 {
     char* path = menuGetMdrPath();
     if (path != 0)
@@ -632,7 +632,7 @@ char* menuInsertInGameStatus(char* ptr)
     return ptr;
 }
 
-char* menuInsertClockTime(char* ptr)
+FLASHMEM char* menuInsertClockTime(char* ptr)
 {
     struct tm buf;
     time_t timeNow = now();
@@ -646,7 +646,7 @@ char* menuInsertClockTime(char* ptr)
         ptr, label, 0);
 }
 
-char* menuInsertStatus(char* ptr)
+FLASHMEM char* menuInsertStatus(char* ptr)
 {
     char label[(MENU_STR_LEN + 1)];
     double temp = tempmonGetTemp();
@@ -662,7 +662,7 @@ char* menuInsertStatus(char* ptr)
         ptr, label, 0);
 }
 
-char* menuInsertFile(menu_action_t action, icon_type_t icon, uint32_t index, char* ptr,
+FLASHMEM char* menuInsertFile(menu_action_t action, icon_type_t icon, uint32_t index, char* ptr,
     const char* filename, bool canExpand)
 {
     // Truncate the file name
@@ -696,7 +696,7 @@ char* menuInsertFile(menu_action_t action, icon_type_t icon, uint32_t index, cha
     return menuInsertLineEnd(ptr);
 }
 
-char* menuInsertExpandedFile(menu_action_t action, icon_type_t icon, uint32_t index,
+FLASHMEM char* menuInsertExpandedFile(menu_action_t action, icon_type_t icon, uint32_t index,
     char* ptr, const char* filename)
 {
     size_t i = 0;
@@ -815,7 +815,7 @@ char* menuAddConfigurationFile(uint32_t index, char* ptr, const char* filename)
     return ptr;
 }
 
-menu_action_t menuGetBrowserFileAction(const char* filename, bool isDirectory,
+FLASHMEM menu_action_t menuGetBrowserFileAction(const char* filename, bool isDirectory,
     icon_type_t* icon)
 {
     // Add directory icons, and find the file extension
@@ -901,7 +901,7 @@ char* menuGenerateTapeBrowser(char* ptr)
     return ptr;
 }
 
-char* menuGenerateSelectStateSlot(char* ptr, bool loadNotSave)
+FLASHMEM char* menuGenerateSelectStateSlot(char* ptr, bool loadNotSave)
 {
     ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr, MENU_STRINGS[STRING_CANCEL]);
     for (int8_t slot = 0; slot < STATE_POKE_SLOT; ++slot)
@@ -1165,7 +1165,7 @@ void menuFormatKilobytes(char* text, size_t size, uint64_t bytes)
         remainder * 100 / 1024);
 }
 
-char* menuGenerateDebug(char* ptr)
+FLASHMEM char* menuGenerateDebug(char* ptr)
 {
     // Add debug status line
     char label[(MENU_STR_LEN + 1)];
@@ -1277,7 +1277,7 @@ char* menuGenerateNtpTz(char* ptr)
     return ptr;
 }
 
-char* menuGenerateBrowserOpenRom(char* ptr)
+FLASHMEM char* menuGenerateBrowserOpenRom(char* ptr)
 {
     ptr = menuInsertBack(MENU_ACTION_BROWSER_CD, BROWSER_PARENT_INDEX,
         ptr, MENU_STRINGS[STRING_CANCEL]);
@@ -1364,7 +1364,7 @@ char* menuGenerateBrowserOpen(char* ptr)
     return ptr;
 }
 
-bool menuSetFileSortEntry(browser_sort_entry_t* sortEntry, FsFile* entry,
+FLASHMEM bool menuSetFileSortEntry(browser_sort_entry_t* sortEntry, FsFile* entry,
     char* displayName)
 {
     if (!entry->getName(displayName, MAX_PATH))
@@ -1389,7 +1389,7 @@ bool menuSetFileSortEntry(browser_sort_entry_t* sortEntry, FsFile* entry,
     return true;
 }
 
-int menuCompareBrowserFiles(const browser_sort_entry_t* first,
+FLASHMEM int menuCompareBrowserFiles(const browser_sort_entry_t* first,
     const browser_sort_entry_t* second)
 {
     // Keep directories together at the start of the listing
@@ -1413,7 +1413,7 @@ int menuCompareBrowserFiles(const browser_sort_entry_t* first,
     return 0;
 }
 
-void menuSortBrowserFiles(browser_sort_entry_t* entries, uint8_t count)
+FLASHMEM void menuSortBrowserFiles(browser_sort_entry_t* entries, uint8_t count)
 {
     // Insertion sort is stable and only moves the compact metadata
     for (uint8_t index = 1; index < count; ++index)
@@ -1574,7 +1574,7 @@ void menuResetBrowserPage()
     menuBrowserExpandedMenuLine = 0;
 }
 
-bool menuSetBrowserExpandedAction(uint32_t fileIndex)
+FLASHMEM bool menuSetBrowserExpandedAction(uint32_t fileIndex)
 {
     bool result = false;
     FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
@@ -1628,7 +1628,7 @@ uint8_t menuGetCollapsedBrowserFileMetrics(size_t length, const char* filename,
     return 1;
 }
 
-uint8_t menuGetExpandedBrowserFileMetrics(size_t length, const char* filename,
+FLASHMEM uint8_t menuGetExpandedBrowserFileMetrics(size_t length, const char* filename,
     size_t* textLength)
 {
     size_t i = 0;
@@ -1666,7 +1666,7 @@ uint8_t menuGetExpandedBrowserFileMetrics(size_t length, const char* filename,
     return lines;
 }
 
-bool menuGetBrowserFileMetrics(FsFile& directory,
+FLASHMEM bool menuGetBrowserFileMetrics(FsFile& directory,
     const browser_sort_entry_t* browserEntry, char* displayName,
     bool allowExpanded, size_t* textLength, uint8_t* entryCount)
 {
@@ -1698,7 +1698,7 @@ bool menuGetBrowserFileMetrics(FsFile& directory,
     return result;
 }
 
-bool menuReserveBrowserBatchSpace(size_t* used, uint16_t* entries,
+FLASHMEM bool menuReserveBrowserBatchSpace(size_t* used, uint16_t* entries,
     size_t textLength, uint8_t entryCount)
 {
     if (((*entries) + entryCount) > 255)
@@ -1725,7 +1725,7 @@ size_t menuGetSettingTextLength(const char* label)
     return (length + 2);
 }
 
-bool menuReserveBrowserPageControls(size_t* used, uint16_t* entries,
+FLASHMEM bool menuReserveBrowserPageControls(size_t* used, uint16_t* entries,
     bool hasPrevious, bool hasNext)
 {
     // Reserve the page controls up front so the file batch leaves room for
@@ -1892,7 +1892,7 @@ browser_page_batch_t menuBatchPreviousBrowserPage(FsFile& directory,
     return batch;
 }
 
-char* menuGenerateBrowser(char* ptr)
+FLASHMEM char* menuGenerateBrowser(char* ptr)
 {
     if (fileManagerEnabled)
     {
@@ -2096,7 +2096,7 @@ char* menuGenerateBrowserExpand(char* ptr)
     return ptr;
 }
 
-char* menuGenerateLoadRom(char* ptr)
+FLASHMEM char* menuGenerateLoadRom(char* ptr)
 {
     char romDisplayName[MAX_PATH];
     ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr, MENU_STRINGS[STRING_CANCEL]);
@@ -2362,7 +2362,7 @@ char* menuGenerateSettings(char* ptr)
     return ptr;
 }
 
-char* menuGenerateConfigurations(char* ptr)
+FLASHMEM char* menuGenerateConfigurations(char* ptr)
 {
     char cfgDisplayName[MAX_PATH];
     ptr = menuInsertBack(MENU_ACTION_TOP_MENU, 0, ptr, MENU_STRINGS[STRING_CANCEL]);
@@ -2525,14 +2525,14 @@ char* menuGenerateMain(char* ptr)
     return ptr;
 }
 
-void menuGenerateHeader(const char* label)
+FLASHMEM void menuGenerateHeader(const char* label)
 {
     menuHeaderPtr[0] = ' ';
     strncpy(&(menuHeaderPtr[1]), label, (MENU_STR_LEN - 1));
     menuHeaderPtr[(MENU_STR_LEN - 1)] = 0;
 }
 
-void menuGenerateBrowserHeader()
+FLASHMEM void menuGenerateBrowserHeader()
 {
     size_t len = strlen(menuBrowserPath);
     size_t width = 0;
@@ -2706,7 +2706,7 @@ void menuResetAction()
     menuAction = MENU_ACTION_LOAD_ROM;
 }
 
-void menuBeginInGame()
+FLASHMEM __attribute__((noinline)) void menuBeginInGame()
 {
     // Reset the menu actions
     menuCurrent = MENU_TYPE_IN_GAME;
@@ -2753,7 +2753,7 @@ void menuInitialise(volatile uint8_t* romPtr, volatile uint8_t* ramPtr)
     menuTextWidths = (uint8_t*)&(menuPtr[address]);
 }
 
-bool menuPerformSelection(uint8_t index)
+FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
 {
     if (index >= menuEntries)
     {
@@ -3523,7 +3523,7 @@ rom_type_t getRomType(const char* fileName)
     return TYPE_CART;
 }
 
-bool menuUpdateFileName(uint32_t fileIndex, const char* dirname)
+FLASHMEM bool menuUpdateFileName(uint32_t fileIndex, const char* dirname)
 {
     menuBrowserPath[0] = 0;
     bool result = false;
@@ -3558,7 +3558,7 @@ void menuUpdateCfgFileName(uint32_t fileIndex)
     menuUpdateFileName(fileIndex, "/ZXTEENSY/CONFIGS");
 }
 
-void menuStartBrowser()
+FLASHMEM void menuStartBrowser()
 {
     bool isDirectory = false;
     FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
@@ -3580,7 +3580,7 @@ void menuStartBrowser()
     }
 }
 
-bool menuUpdateBrowserPath(uint32_t fileIndex)
+FLASHMEM bool menuUpdateBrowserPath(uint32_t fileIndex)
 {
     bool resetBrowserStartIndex = false;
     FsFile directory = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
@@ -3694,7 +3694,7 @@ void menuSetTapeFileName(const char* fileName)
     cfgData.tapeFileName[MAX_PATH - 1] = 0;
 }
 
-File menuGetMenuRomFile(char* romName, rom_type_t* romType, bool updatePath)
+FLASHMEM File menuGetMenuRomFile(char* romName, rom_type_t* romType, bool updatePath)
 {
     if (romName[0] != 0)
     {
@@ -3724,7 +3724,7 @@ File menuGetMenuRomFile(char* romName, rom_type_t* romType, bool updatePath)
     return File();
 }
 
-File menuGetBrowserRomFile()
+FLASHMEM File menuGetBrowserRomFile()
 {
     File entry = SD.open(menuBrowserPath, FILE_READ);
     if (entry)
@@ -3851,7 +3851,7 @@ void menuInGameExitDisable128k()
     menuRamArray[1][MEM_BANK1] |= 0x20;
 }
 
-void menuClearConfiguration()
+FLASHMEM void menuClearConfiguration()
 {
     stateActiveSlot = -1;
     divMmcState.present = false;
@@ -3904,7 +3904,7 @@ void menuLoadBuiltinConfiguration()
 #endif
 }
 
-void menuLoadConfiguration(const char* cfgCfgName)
+FLASHMEM __attribute__((noinline)) void menuLoadConfiguration(const char* cfgCfgName)
 {
     // Load the configuration from the SD card
     size_t count = 0;
@@ -4127,7 +4127,7 @@ void menuLoadConfiguration(const char* cfgCfgName)
     }
 }
 
-void menuSaveConfiguration()
+FLASHMEM __attribute__((noinline)) void menuSaveConfiguration()
 {
     // Save the configuration to SD card, if anything has changed
     if (menuConfigChanged)
@@ -4210,7 +4210,7 @@ inline void menuClearDebug()
     menuHasDebug = false;
 }
 
-bool menuVaPrintDebug(bool clearDebug, const char *fmt, va_list ap)
+FLASHMEM bool menuVaPrintDebug(bool clearDebug, const char *fmt, va_list ap)
 {
     if (clearDebug)
     {

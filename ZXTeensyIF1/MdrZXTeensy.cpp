@@ -4,7 +4,7 @@
 
 extern bool menuPrintDebug(bool clearDebug, const char *fmt, ...);
 
-void MdrZXTeensy::begin(const char* fileName, uint8_t drive)
+FLASHMEM __attribute__((noinline)) void MdrZXTeensy::begin(const char* fileName, uint8_t drive)
 {
     end();
     if ((fileName != 0) && (drive >= 1) && (drive <= 8))
@@ -64,7 +64,7 @@ void MdrZXTeensy::begin(const char* fileName, uint8_t drive)
     }
 }
 
-void MdrZXTeensy::end()
+FLASHMEM __attribute__((noinline)) void MdrZXTeensy::end()
 {
     // Withdraw the cartridge before draining completed and partial sector writes.
     cartridgeState = 0;

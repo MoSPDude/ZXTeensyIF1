@@ -102,7 +102,7 @@ bool pokeParseRecord(char* line, uint8_t* bank, uint16_t* address,
     return true;
 }
 
-bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
+FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
 {
     File file = SD.open(pokeFilePath, FILE_READ);
     if (!file)

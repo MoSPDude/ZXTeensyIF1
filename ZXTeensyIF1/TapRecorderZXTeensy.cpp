@@ -48,7 +48,7 @@ FLASHMEM bool TapRecorderZXTeensy::begin(volatile uint8_t* buffer, size_t length
     return success;
 }
 
-FLASHMEM void TapRecorderZXTeensy::findPilot(uint32_t duration)
+void TapRecorderZXTeensy::findPilot(uint32_t duration)
 {
     if (pulseMatches(duration, 1950, 2450))
     {
@@ -65,7 +65,7 @@ FLASHMEM void TapRecorderZXTeensy::findPilot(uint32_t duration)
     }
 }
 
-FLASHMEM void TapRecorderZXTeensy::finishBlock()
+void TapRecorderZXTeensy::finishBlock()
 {
     // Publish only whole, parity-checked blocks; abandon an interrupted SAVE.
     // NOTE: The ROM's return to the border colour can add one trailing half-pulse.
@@ -80,7 +80,7 @@ FLASHMEM void TapRecorderZXTeensy::finishBlock()
     phase = PILOT;
 }
 
-FLASHMEM void TapRecorderZXTeensy::decodePulses()
+void TapRecorderZXTeensy::decodePulses()
 {
     // Bound each foreground visit so other peripherals continue to be serviced.
     size_t count = (pulseBuffer.getSize() / 4);
@@ -113,7 +113,7 @@ FLASHMEM void TapRecorderZXTeensy::decodePulses()
     }
 }
 
-FLASHMEM void TapRecorderZXTeensy::onPulse(uint32_t duration)
+void TapRecorderZXTeensy::onPulse(uint32_t duration)
 {
     if (duration == PULSE_GAP)
     {

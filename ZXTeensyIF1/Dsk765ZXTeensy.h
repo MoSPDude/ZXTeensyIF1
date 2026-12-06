@@ -44,7 +44,7 @@ class Dsk765ZXTeensy
         {
         }
 
-        void begin(const char* diskAPath, bool enableDriveB, const char* diskBPath)
+        inline __attribute__((always_inline)) void begin(const char* diskAPath, bool enableDriveB, const char* diskBPath)
         {
             // Ensure controller is reset
             end();
@@ -86,7 +86,7 @@ class Dsk765ZXTeensy
             fdc_setdrive(fdc, 3, fdd_b);
         }
 
-        void end()
+        inline __attribute__((always_inline)) void end()
         {
             readDataStatus = 0xFF;
             motorOn = false;

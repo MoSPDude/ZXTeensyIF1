@@ -122,7 +122,7 @@ class PrinterZXTeensy
         }
 
         // NOTE: onTick is main loop, so optimize
-        inline void onTick() __attribute__((always_inline, hot, optimize("O3")))
+        void onTick() __attribute__((noinline, hot, optimize("O3")))
         {
             if (printerBuffer.canRead())
             {
