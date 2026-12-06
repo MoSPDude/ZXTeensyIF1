@@ -138,11 +138,13 @@ class MdrZXTeensy
             return true;
         }
 
-        inline uint8_t readData() __attribute__((always_inline))
+        // Return ownership and the byte from the same cartridge-state snapshot.
+        inline bool readData(uint8_t& data) __attribute__((always_inline, optimize("O3")))
         {
-            uint8_t data = 0xFF;
-            uint32_t state = cartridgeState;
-            if (isSelected(state))
+            data = 0xFF;
+            const uint32_t state = cartridgeState;
+            const bool selected = ((state & driveSelected) != 0);
+            if (selected && !(state & CARTRIDGE_STOPPED))
             {
                 uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
                 if ((slot < bufferSectors) && ((controlByte & 0x0C) == 0x0C))
@@ -160,32 +162,33 @@ class MdrZXTeensy
                     data = lastData;
                 }
             }
-            return data;
+            return selected;
         }
 
-        inline uint8_t getStatusByte() __attribute__((always_inline))
+        inline bool getStatusByte(uint8_t& data) __attribute__((always_inline, optimize("O3")))
         {
-            uint8_t data = 0xFF;
-            uint32_t state = cartridgeState;
-            if (isSelected(state))
+            data = 0xFF;
+            const uint32_t state = cartridgeState;
+            const bool selected = ((state & driveSelected) != 0);
+            if (selected && !(state & CARTRIDGE_STOPPED))
             {
-                data = (state & WRITE_PROTECTED) ? 0xFE : 0xFF;
+                uint8_t status = 0xFF;
                 if ((controlByte & 0x08) != 0)
                 {
-                    uint8_t status = 0xFB;
+                    status = 0xFB;
                     if (isSectorReady())
                     {
                         size_t position = headPosition;
-                        if (position < HEADER_SIZE)
-                        {
-                            // Resume searching at the gap after an abandoned header.
-                            position = HEADER_SIZE;
-                        }
-                        if ((position >= RECORD_POSITION) && (position <= SECTOR_END))
+                        if ((position >= RECORD_POSITION) && (position < HEADER_GAP_POSITION))
                         {
                             // Let descriptor-only reads advance past the remaining data.
                             requestNextSector();
                         } else {
+                            // Resume searching at the gap after an abandoned header.
+                            if (position < HEADER_SIZE)
+                            {
+                                position = HEADER_SIZE;
+                            }
                             size_t gapPosition = (position >= HEADER_GAP_POSITION) ?
                                 position - HEADER_GAP_POSITION : position - HEADER_SIZE;
                             headPosition = position + 1;
@@ -193,14 +196,14 @@ class MdrZXTeensy
                                 ((gapPosition < NON_GAP_READS + GAP_READS) ? 0xFB : 0xFD);
                         }
                     }
-
-                    data &= status;
                 }
+                // The image trailer's write protection clears status bit zero.
+                data = status & ~((state & WRITE_PROTECTED) / WRITE_PROTECTED);
             }
-            return data;
+            return selected;
         }
 
-        inline void writeControl(uint8_t data) __attribute__((always_inline))
+        inline void writeControl(uint8_t data) __attribute__((always_inline, optimize("O3")))
         {
             if (cartridgeState != 0)
             {
@@ -232,7 +235,7 @@ class MdrZXTeensy
             }
         }
 
-        inline void writeData(uint8_t data) __attribute__((always_inline))
+        inline void writeData(uint8_t data) __attribute__((always_inline, optimize("O3")))
         {
             uint32_t state = cartridgeState;
             if (isSelected(state) && ((state & WRITE_PROTECTED) == 0) &&

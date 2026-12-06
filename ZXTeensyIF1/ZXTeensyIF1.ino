@@ -199,7 +199,8 @@ typedef enum {
     MLD_PULSE_COMMAND,
     MLD_PULSE_DATA1,
     MLD_PULSE_DATA2,
-    MLD_PULSE_FAST
+    MLD_PULSE_FAST,
+    MLD_COMMAND_READY
 } mld_pulse_state_t;
 
 typedef enum {
@@ -405,6 +406,7 @@ static const uint32_t A13_PIN_BITMASK = CORE_PIN39_BITMASK;
 static const uint32_t A12_PIN_BITMASK = CORE_PIN38_BITMASK;
 static const uint32_t ROMCS_IN_PIN_BITMASK = CORE_PIN3_BITMASK;
 static const uint32_t DATA_OUT_PIN_BITMASK = CORE_PIN36_BITMASK;
+static constexpr WriteDataTable writeDataTable(DATA_OUT_PIN_BITMASK);
 
 static const uint8_t DATA_PINS[] = { 6, 7, 8, 9, 10, 11, 12, 32 };
 
@@ -431,8 +433,8 @@ volatile bool loadRomSets = false;
 volatile bool sdCardPresent = false;
 volatile bool sdioEnabled = false;
 volatile run_state_t globalState = STATE_RESET;
-volatile bool busRdActive = false;
-volatile bool busWrActive = false;
+// The RD or WR pin mask identifies the one strobe already serviced.
+volatile uint32_t busActiveStrobe = 0;
 volatile bool if1ControlWriteActive = false;
 volatile bool nmiPending = false;
 volatile rom_select_t nmiRomTarget = ROM_ROM0;
@@ -832,6 +834,8 @@ volatile uint32_t globalCycleCount;
 
 // Optimised ISR functions
 FASTRUN void isrFastGpios() __attribute__((hot, optimize("O3")));
+FASTRUN void isrPinReset() __attribute__((hot, optimize("O3")));
+FASTRUN void isrPinButton() __attribute__((hot, optimize("O3")));
 inline void isrRdEvent(uint32_t gpioSix) __attribute__((always_inline, hot, optimize("O3")));
 FASTRUN void isrWrEvent(uint32_t gpioSix) __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrPendingRomCs() __attribute__((noinline, hot, optimize("O3")));
@@ -857,11 +861,13 @@ void hdmiOnYield() __attribute__((noinline));
 
 // Optimised functions used by ISR
 void updateDivMmcRamPtrs() __attribute__((noinline, optimize("O3")));
+FASTRUN void divMmcUpdateInterfaceOne(bool passControl = false) __attribute__((noinline, hot, optimize("O3")));
 inline void mldClearCommand() __attribute__((always_inline, optimize("O3")));
 inline void mldClearEepProgram() __attribute__((always_inline, optimize("O3")));
 void mldRunCommand(uint8_t command) __attribute__((hot, optimize("O3")));
-FASTRUN void mldPulseCommand(uint32_t cycle) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void mldPulseCommand(mld_pulse_state_t pulse, uint32_t cycle) __attribute__((noinline, hot, optimize("O3")));
 void updateMldSlotPtr(uint8_t slot) __attribute__((hot, optimize("O3")));
+FASTRUN void setState(run_state_t state_) __attribute__((optimize("O3")));
 #ifdef HDMI_CDC_OUTPUT
 void hdmiCdcResolveFrameMarker() __attribute__((optimize("O3")));
 inline bool hdmiCdcSendData(uint16_t address, uint8_t data) __attribute__((optimize("O3")));
@@ -955,10 +961,9 @@ uint32_t freeStackTeensy()
 
 inline __attribute__((always_inline, optimize("O3"))) void writeData(uint8_t data)
 {
-    // Output D[7:0] to GPIO2/7
-    uint32_t gpioSeven = writeDataTable[data];
-    CORE_PIN10_PORTCLEAR = (gpioSeven ^ GPIO7_DATA_MASK);
-    CORE_PIN10_PORTSET = gpioSeven | DATA_OUT_PIN_BITMASK;
+    // Release clears the data latch while the pins are inputs, so a single
+    // SET can present the new byte and direction before enabling the outputs.
+    CORE_PIN10_PORTSET = writeDataTable.pins[data];
     CORE_PIN10_DDRREG |= GPIO7_DATA_MASK;
 #ifdef DEBUG_OUTPUT
     debugTraceData = data;
@@ -979,9 +984,22 @@ inline __attribute__((always_inline, optimize("O3"))) void clearReadData()
     // Set data direction to input
     CORE_PIN29_PORTSET = CORE_PIN29_BITMASK;
     CORE_PIN10_DDRREG &= ~GPIO7_DATA_MASK;
-    CORE_PIN34_PORTCLEAR = DATA_OUT_PIN_BITMASK;
+    CORE_PIN34_PORTCLEAR = DATA_OUT_PIN_BITMASK | GPIO7_DATA_MASK;
     CORE_PIN29_PORTCLEAR = CORE_PIN29_BITMASK;
-    busRdActive = false;
+}
+
+inline __attribute__((always_inline, optimize("O3"))) void finishControlWrite()
+{
+    if (if1ControlWriteActive)
+    {
+        // The temporary pass bypassed only the virtual-drive inhibit. Other
+        // owners kept their gate throughout this write.
+        if1ControlWriteActive = false;
+        if (mdrCartridge.isDriveSelected())
+        {
+            digitalWriteFast(IF1_DIS_PIN, 1);
+        }
+    }
 }
 
 inline __attribute__((always_inline, optimize("O3"))) void disableData()
@@ -989,10 +1007,9 @@ inline __attribute__((always_inline, optimize("O3"))) void disableData()
     // Set data direction to input, and high impedance
     CORE_PIN29_PORTSET = CORE_PIN29_BITMASK;
     CORE_PIN10_DDRREG &= ~GPIO7_DATA_MASK;
-    CORE_PIN34_PORTCLEAR = DATA_OUT_PIN_BITMASK;
-    busRdActive = false;
-    busWrActive = false;
-    if1ControlWriteActive = false;
+    CORE_PIN34_PORTCLEAR = DATA_OUT_PIN_BITMASK | GPIO7_DATA_MASK;
+    busActiveStrobe = 0;
+    finishControlWrite();
 }
 
 inline __attribute__((always_inline, optimize("O3"))) uint16_t decodeAddress(uint32_t gpioSix)
@@ -1354,10 +1371,10 @@ void updateDivMmcRamPtrs()
         divMmcRamArray[ramBank & (RAM_PAGE_COUNT - 1)];
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void divMmcUpdateInterfaceOne(bool passControl = false)
+FASTRUN void divMmcUpdateInterfaceOne(bool passControl)
 {
-    if (!interface1Present || (mdrCartridge.isDriveSelected() && !passControl) ||
-        isDivMmcSelected() || IS_ROM_PAGED(ROM_MENU))
+    if (!interface1Present || isDivMmcSelected() || IS_ROM_PAGED(ROM_MENU) ||
+        (!passControl && mdrCartridge.isDriveSelected()))
     {
         digitalWriteFast(IF1_DIS_PIN, 1);
     } else {
@@ -1377,23 +1394,16 @@ inline __attribute__((always_inline, optimize("O3"))) void enableInternalRom()
     romEnabled = false;
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void writeMappedReadDataInline(
-    uint8_t data, bool inhibitInterfaceOne)
+inline __attribute__((always_inline, optimize("O3"))) void writeMultifaceReadData(uint8_t data)
 {
-    // Preserve bus ownership ordering before enabling the data driver. The
-    // software mapping is committed immediately after the byte is driven.
-    if (!romEnabled)
+    // Multiface can release a DivMMC inhibit. A missing physical IF1 or a
+    // selected virtual drive already holds the gate closed on the old page.
+    if (interface1Present && !mdrCartridge.isDriveSelected())
     {
-        digitalWriteFast(ROMCS_PIN, 1);
+        digitalWriteFast(IF1_DIS_PIN, 0);
     }
-    digitalWriteFast(IF1_DIS_PIN, inhibitInterfaceOne || mdrCartridge.isDriveSelected());
+    digitalWriteFast(ROMCS_PIN, 1);
     writeData(data);
-}
-
-FASTRUN __attribute__((noinline, hot, optimize("O3"))) void writeMappedReadData(
-    uint8_t data, bool inhibitInterfaceOne)
-{
-    writeMappedReadDataInline(data, inhibitInterfaceOne);
 }
 
 FASTRUN void isrPendingRomCs()
@@ -1411,23 +1421,27 @@ FASTRUN void isrPendingRomCs()
     }
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void finishReadData()
+inline __attribute__((always_inline, optimize("O3"))) void finishBusStrobe(uint32_t active)
 {
-    clearReadData();
-    if (romCsPending)
+    if (active == RD_PIN_BITMASK)
     {
-        isrPendingRomCs();
+        clearReadData();
+        if (romCsPending)
+        {
+            isrPendingRomCs();
+        }
+    } else {
+        finishControlWrite();
     }
+    busActiveStrobe = 0;
 }
 
-inline __attribute__((always_inline, optimize("O3"))) void finishWriteData()
+inline __attribute__((always_inline, optimize("O3"))) void releaseEndedBusStrobe()
 {
-    busWrActive = false;
-    if (if1ControlWriteActive)
+    const uint32_t active = busActiveStrobe;
+    if (active && (GPIO6_DR & active))
     {
-        // Restore drive ownership after the physical ULA has received the control write.
-        if1ControlWriteActive = false;
-        divMmcUpdateInterfaceOne();
+        finishBusStrobe(active);
     }
 }
 
@@ -4068,68 +4082,64 @@ inline void mldClearEepProgram()
     zxC3Write = false;
 }
 
-void mldPulseCommand(const uint32_t cycle)
+void mldPulseCommand(mld_pulse_state_t pulse, const uint32_t cycle)
 {
-    if (mldPulseState != MLD_PULSE_IDLE)
+    // The menu stack and scratch RAM are in the lower 16K, so its writes
+    // must not complete a Dandanator pulse command left by the program.
+    if (IS_ROM_PAGED(ROM_MENU) || mldCmdDisabled ||
+        (mldEepProgram != MLD_EEP_IDLE))
     {
-        // The menu stack and scratch RAM are in the lower 16K, so its writes
-        // must not complete a Dandanator pulse command left by the program.
-        if (IS_ROM_PAGED(ROM_MENU) || mldCmdDisabled ||
-            (mldEepProgram != MLD_EEP_IDLE))
+        mldClearCommand();
+    } else {
+        uint32_t timeout;
+        if ((pulse == MLD_PULSE_FAST) ||
+            (((pulse == MLD_PULSE_DATA1) ||
+                (pulse == MLD_PULSE_DATA2)) && (mldCmdRepeat == 0)))
         {
-            mldClearCommand();
+            timeout = MLD_SPECIAL_TIMEOUT_CNT;
         } else {
-            uint32_t timeout;
-            if ((mldPulseState == MLD_PULSE_FAST) ||
-                (((mldPulseState == MLD_PULSE_DATA1) ||
-                    (mldPulseState == MLD_PULSE_DATA2)) && (mldCmdRepeat == 0)))
+            timeout = MLD_PULSE_TIMEOUT_CNT;
+        }
+        if ((cycle - mldPulseCycle) >= timeout)
+        {
+            switch (pulse)
             {
-                timeout = MLD_SPECIAL_TIMEOUT_CNT;
-            } else {
-                timeout = MLD_PULSE_TIMEOUT_CNT;
-            }
-            if ((cycle - mldPulseCycle) >= timeout)
-            {
-                switch (mldPulseState)
-                {
-                    case MLD_PULSE_COMMAND :
-                        if ((mldCmdRepeat >= 40) && (mldCmdRepeat <= 49))
+                case MLD_PULSE_COMMAND :
+                    if ((mldCmdRepeat >= 40) && (mldCmdRepeat <= 49))
+                    {
+                        if (!mldCmdLocked || (mldCmdRepeat == 46))
                         {
-                            if (!mldCmdLocked || (mldCmdRepeat == 46))
-                            {
-                                mldCmdOpcode = mldCmdRepeat;
-                                mldCmdRepeat = 0;
-                                mldPulseState = MLD_PULSE_DATA1;
-                                mldPulseCycle = cycle;
-                            } else {
-                                mldClearCommand();
-                            }
+                            mldCmdOpcode = mldCmdRepeat;
+                            mldCmdRepeat = 0;
+                            mldPulseState = MLD_PULSE_DATA1;
+                            mldPulseCycle = cycle;
                         } else {
-                            uint8_t command = mldCmdRepeat;
                             mldClearCommand();
-                            if ((command != 0) && !mldCmdLocked)
-                            {
-                                mldRunCommand(command);
-                                updateRomIndex(true);
-                            }
                         }
-                        break;
-                    case MLD_PULSE_DATA1 :
-                        mldCmdData1 = mldCmdRepeat;
-                        mldCmdRepeat = 0;
-                        mldPulseState = MLD_PULSE_DATA2;
-                        mldPulseCycle = cycle;
-                        break;
-                    case MLD_PULSE_DATA2 :
-                        mldCmdData2 = mldCmdRepeat;
-                        mldCmdRepeat = 0;
-                        mldPulseState = MLD_PULSE_FAST;
-                        mldPulseCycle = cycle;
-                        break;
-                    default :
+                    } else {
+                        uint8_t command = mldCmdRepeat;
                         mldClearCommand();
-                        break;
-                }
+                        if ((command != 0) && !mldCmdLocked)
+                        {
+                            mldRunCommand(command);
+                        }
+                    }
+                    break;
+                case MLD_PULSE_DATA1 :
+                    mldCmdData1 = mldCmdRepeat;
+                    mldCmdRepeat = 0;
+                    mldPulseState = MLD_PULSE_DATA2;
+                    mldPulseCycle = cycle;
+                    break;
+                case MLD_PULSE_DATA2 :
+                    mldCmdData2 = mldCmdRepeat;
+                    mldCmdRepeat = 0;
+                    mldPulseState = MLD_PULSE_FAST;
+                    mldPulseCycle = cycle;
+                    break;
+                default :
+                    mldClearCommand();
+                    break;
             }
         }
     }
@@ -4257,6 +4267,12 @@ void mldRunCommand(uint8_t command)
     }
 }
 
+inline __attribute__((always_inline)) volatile uint8_t* mldBankPtr(uint8_t page)
+{
+    return (page < RAM_PAGE_COUNT) ? divMmcRamArray[page] :
+        divMmcExtRamArray[page - RAM_PAGE_COUNT];
+}
+
 void updateMldSlotPtr(uint8_t slot)
 {
     if (slot == 35)
@@ -4275,6 +4291,14 @@ void updateMldSlotPtr(uint8_t slot)
             }
             zxC2RomBank = page;
             PAGE_IN_ROM(ROM_MLD);
+            // Switching banks in the active cartridge changes only the bytes
+            // behind ROMCS. Keep the current physical IF1 gate and ROM select.
+            if ((romSelected == ROM_MLD) && romEnabled &&
+                (romArrayPresent & BANK_RAM) && IS_ROM_HIGHEST(ROM_MLD))
+            {
+                romPtr = mldBankPtr(page);
+                return;
+            }
         }
     } else if (slot == 33)
     {
@@ -4308,12 +4332,7 @@ inline void updateRomPtr(bool pageNow)
                 romPtr = divMmcExtRamArray[zxC2RomBank];
                 break;
             case ROM_MLD :
-                if (zxC2RomBank >= RAM_PAGE_COUNT)
-                {
-                    romPtr = divMmcExtRamArray[(zxC2RomBank - RAM_PAGE_COUNT)];
-                } else {
-                    romPtr = divMmcRamArray[zxC2RomBank];
-                }
+                romPtr = mldBankPtr(zxC2RomBank);
                 break;
             case ROM_SNA :
                 if (snaLoaderBanks > 0)
@@ -4353,7 +4372,11 @@ inline void updateRomPtr(bool pageNow)
             romCsPending = true;
         }
     }
-    if (pageNow)
+
+    // Update Interface 1 gating on change of ROM
+    // NOTE: IF1_DIS gates IORQ independently of ROMCS. When switching between
+    // two soft ROMs there may be no pending ROMCS edge to update the ULA.
+    if (pageNow || !romCsPending)
     {
         divMmcUpdateInterfaceOne();
     }
@@ -4361,80 +4384,16 @@ inline void updateRomPtr(bool pageNow)
 
 inline void updateRomIndex(bool pageNow)
 {
-    // Determine which ROM is currently paged
-    if (IS_ROM_PRIORITY(ROM_DIVMMC))
-    {
-        if (IS_ROM_PRIORITY(ROM_ZXC2))
-        {
-            if (IS_ROM_PRIORITY(ROM_SNA))
-            {
-                if (IS_ROM_PRIORITY(ROM_MENU))
-                {
-                    romArraySelected = BANK_MENU;
-                    romSelected = ROM_MENU;
-                } else {
-                    romArraySelected = BANK_RAM;
-                    romSelected = ROM_SNA;
-                }
-            } else {
-                romArraySelected = BANK_RAM;
-                if (IS_ROM_PRIORITY(ROM_MLD))
-                {
-                    romSelected = ROM_MLD;
-                } else {
-                    romSelected = ROM_ZXC2;
-                }
-            }
-        } else {
-            if (IS_ROM_PRIORITY(ROM_LPRINT))
-            {
-                if (IS_ROM_PRIORITY(ROM_MODEM))
-                {
-                    romArraySelected = BANK_RAM;
-                    romSelected = ROM_MODEM;
-                } else {
-                    romArraySelected = BANK_LPRINT;
-                    romSelected = ROM_LPRINT;
-                }
-            } else {
-                romArraySelected = BANK_DIVMMC;
-                romSelected = ROM_DIVMMC;
-            }
-        }
-    } else {
-        if (IS_ROM_PRIORITY(ROM_ROM3))
-        {
-            if (IS_ROM_PRIORITY(ROM_IF1))
-            {
-                if (IS_ROM_PRIORITY(ROM_MF128))
-                {
-                    romArraySelected = BANK_MF128;
-                    romSelected = ROM_MF128;
-                } else {
-                    romArraySelected = BANK_IF1;
-                    romSelected = ROM_IF1;
-                }
-            } else {
-                romArraySelected = BANK_ROM3;
-                romSelected = ROM_ROM3;
-            }
-        } else {
-            if (IS_ROM_PRIORITY(ROM_ROM1))
-            {
-                if (IS_ROM_PRIORITY(ROM_ROM2))
-                {
-                    romArraySelected = BANK_ROM2;
-                    romSelected = ROM_ROM2;
-                } else {
-                    romArraySelected = BANK_ROM1;
-                    romSelected = ROM_ROM1;
-                }
-            } else {
-                romArraySelected = BANK_ROM0;
-                romSelected = ROM_ROM0;
-            }
-        }
-    }
+    // ROM priority follows bit position. Resolve the whole page mask once so
+    // a paging write takes the same lookup path for every ROM.
+    static constexpr bank_select_t banks[] = {
+        BANK_ROM0, BANK_ROM1, BANK_ROM2, BANK_ROM3, BANK_IF1, BANK_MF128,
+        BANK_DIVMMC, BANK_LPRINT, BANK_RAM, BANK_RAM, BANK_RAM, BANK_RAM, BANK_MENU };
+    static_assert(sizeof(banks) / sizeof(banks[0]) == ROM_MENU + 1, "Missing ROM bank");
+    const unsigned highest = 31U - __builtin_clz(romPaged | 1U);
+    const rom_select_t selected = (highest < ROM_MENU) ? (rom_select_t)highest : ROM_MENU;
+    romArraySelected = banks[selected];
+    romSelected = selected;
 
     // Enable soft ROM when page is present
     updateRomPtr(pageNow);
@@ -4521,13 +4480,15 @@ inline void writeZXC2RomData(uint16_t address)
 
 inline void writeDivMmcRomData(uint16_t address)
 {
-    if (address >= RAM_PAGE_SIZE)
+    // A restored or absent DivMMC image can leave the native ROM owning RD.
+    if (romEnabled)
     {
-        // Tranfer DivMMC RAM data to the bus
-        writeData(divMmcRamPtr[address & (RAM_PAGE_SIZE - 1)]);
-    } else {
-        // Transfer soft ROM data to the bus
-        writeData(romPtr[address]);
+        if (address >= RAM_PAGE_SIZE)
+        {
+            writeData(divMmcRamPtr[address & (RAM_PAGE_SIZE - 1)]);
+        } else {
+            writeData(romPtr[address]);
+        }
     }
 }
 
@@ -4577,75 +4538,87 @@ inline void writeRomData(uint16_t address)
     }
 }
 
-FASTRUN void isrFastGpios()
+inline __attribute__((always_inline, optimize("O3"))) void serviceBusStrobes(uint32_t gpioSix)
 {
-    // Bus strobe interrupts on GPIO6; clear flags before sampling the pins.
-#ifdef HDMI_CDC_OUTPUT
-    GPIO6_ISR = (RD_PIN_BITMASK | WR_PIN_BITMASK | IOREQ_PIN_BITMASK);
-#else
-    GPIO6_ISR = (RD_PIN_BITMASK | WR_PIN_BITMASK);
-#endif
-    uint32_t gpioSix = (*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS);
-
-    // The Z80 keeps running during this ISR. Disconnect the bus before reset
-    // checks or other bookkeeping when the sampled read has already ended.
-    if (((gpioSix & RD_PIN_BITMASK) != 0) && busRdActive)
+    const uint32_t active = busActiveStrobe;
+    // End the preceding cycle before using the bus, including the temporary
+    // physical IF1 gate opened for a selection write.
+    if (active)
     {
-        finishReadData();
+        if (gpioSix & active)
+        {
+            finishBusStrobe(active);
+        } else {
+            // A queued IRQ during the same low strobe cannot consume another byte.
+            if (isGlobalStateReset())
+            {
+                disableData();
+            } else if ((active == RD_PIN_BITMASK) && ((gpioSix & ROM_ADDRESS_MASK) == 0) &&
+                (GPIO9_DR & ROMCS_IN_PIN_BITMASK))
+            {
+                clearReadData();
+                // Allow ROMCS to return this read to us. A pending page-out
+                // already supplied its byte and must wait for the real RD rise.
+                if (!romCsPending)
+                {
+                    busActiveStrobe = 0;
+                }
+            }
+            return;
+        }
     }
 
     // Always perform RD and WR behaviour, including ROMCS behaviour
     if (isGlobalStateReset())
     {
         disableData();
-    } else if ((gpioSix & RD_PIN_BITMASK) != 0)
+    } else if ((gpioSix & RD_PIN_BITMASK) == 0)
     {
-        if ((gpioSix & WR_PIN_BITMASK) == 0)
+        isrRdEvent(gpioSix);
+    } else if ((gpioSix & WR_PIN_BITMASK) == 0)
+    {
+        busActiveStrobe = WR_PIN_BITMASK;
+        isrWrEvent(gpioSix);
+    }
+#ifdef HDMI_CDC_OUTPUT
+    else if (hdmiCdcConnected)
+    {
+        if ((gpioSix & IOREQ_PIN_BITMASK) == 0)
         {
-            if (!busWrActive)
+            // On IORQ falling interrupt for detection of a maskable IRQ ACK.
+            // M1 and IORQ low, whilst MREQ, RD and WR remain high.
+            if ((gpioSix & MREQ_PIN_BITMASK) && !(GPIO9_DR & M1_PIN_BITMASK))
             {
-                busWrActive = true;
-                isrWrEvent(gpioSix);
+                hdmiCdcOnInterruptAcknowledge(true, ARM_DWT_CYCCNT);
             }
         } else {
-            finishWriteData();
-#ifdef HDMI_CDC_OUTPUT
-            if ((gpioSix & IOREQ_PIN_BITMASK) == 0)
-            {
-                // On IORQ falling interrupt for detection of a maskable IRQ ACK.
-                // M1 and IORQ low, whilst MREQ, RD and WR remain high.
-                if (((gpioSix & MREQ_PIN_BITMASK) != 0) && hdmiCdcConnected)
-                {
-                    uint32_t gpioNine = (*(volatile uint32_t *)IMXRT_GPIO9_ADDRESS);
-                    if ((gpioNine & M1_PIN_BITMASK) == 0)
-                    {
-                        hdmiCdcOnInterruptAcknowledge(true, ARM_DWT_CYCCNT);
-                    }
-                }
-
-                asm volatile ("dsb":::"memory");
-                return;
-            }
-#endif
-        }
-    } else {
-        isrRdEvent(gpioSix);
-        finishWriteData();
-
-#ifdef HDMI_CDC_OUTPUT
-        if (hdmiCdcConnected)
-        {
-            // Release an RD edge that arrived during paging before any HDMI
-            // frame-marker work. Keep the bus live while RD remains asserted.
-            if (busRdActive &&
-                (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & RD_PIN_BITMASK) != 0))
-            {
-                finishReadData();
-            }
+            // Use the idle strobes to recover missed frame markers after data release.
             hdmiCdcOnReadTick(ARM_DWT_CYCCNT);
         }
-#endif
     }
+#endif
+}
+
+FASTRUN __attribute__((noinline, optimize("O3"))) void isrRomCsEdge()
+{
+    // ROMCS may have changed after the front sampled it. Reconcile a live
+    // ROM read after acknowledging that edge on the shared vector.
+    const uint32_t pins = GPIO6_DR;
+    if ((pins & (ROM_ADDRESS_MASK | RD_PIN_BITMASK)) == 0)
+    {
+        serviceBusStrobes(pins);
+    }
+}
+
+FASTRUN void isrFastGpios()
+{
+    // Clear flags before sampling so subsequent edges can pend another IRQ.
+#ifdef HDMI_CDC_OUTPUT
+    GPIO6_ISR = (RD_PIN_BITMASK | WR_PIN_BITMASK | IOREQ_PIN_BITMASK);
+#else
+    GPIO6_ISR = (RD_PIN_BITMASK | WR_PIN_BITMASK);
+#endif
+    serviceBusStrobes(GPIO6_DR);
 
     // Handle reset and button interrupts on GPIO9
     uint32_t status = (GPIO9_ISR & GPIO9_IMR);
@@ -4660,32 +4633,44 @@ FASTRUN void isrFastGpios()
         {
             isrPinReset();
         }
+        if (status & ROMCS_IN_PIN_BITMASK)
+        {
+            isrRomCsEdge();
+        }
     }
 
     // Re-sync regular ticks after ISR
-    globalCycleCount = (ARM_DWT_CYCCNT - TICK_CYCCNT);
+    const uint32_t cycle = ARM_DWT_CYCCNT;
+    globalCycleCount = cycle - TICK_CYCCNT;
 
-    // Run Dandanator pulse actions in ISR, as timing for these commands
-    // is very tight
-    if (mldPresent)
+    // Commit timed Dandanator commands between strobes. Changing the ROM
+    // while RD is low can enable the Spectrum ROM while we still drive data.
+    const mld_pulse_state_t pulse = mldPulseState;
+    if ((pulse != MLD_PULSE_IDLE) && mldPresent)
     {
-        mldPulseCommand(ARM_DWT_CYCCNT);
-    }
-
-    // RD can rise during paging, HDMI capture or the work above. Release it
-    // here instead of leaving the bus driven until a second IRQ entry.
-    if (busRdActive &&
-        (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & RD_PIN_BITMASK) != 0))
-    {
-        finishReadData();
-    }
-
-    // Release a write that ended during capture so the next WR low pulse can
-    // start a new write even if its edges coalesce before the next IRQ entry.
-    if (busWrActive &&
-        (((*(volatile uint32_t *)IMXRT_GPIO6_ADDRESS) & WR_PIN_BITMASK) != 0))
-    {
-        finishWriteData();
+        const uint32_t pins = GPIO6_DR;
+        const uint32_t active = busActiveStrobe;
+        if (pins & active)
+        {
+            finishBusStrobe(active);
+        }
+        if (pulse == MLD_COMMAND_READY)
+        {
+            // A decoded write selects the bank for the very next bus cycle.
+            if (!isGlobalStateReset())
+            {
+                mldRunCommand(mldCmdOpcode);
+            }
+            mldClearCommand();
+            releaseEndedBusStrobe();
+        } else if (((pins & (RD_PIN_BITMASK | WR_PIN_BITMASK)) ==
+            (RD_PIN_BITMASK | WR_PIN_BITMASK)) && !isGlobalStateReset())
+        {
+            mldPulseCommand(pulse, cycle);
+        }
+    } else {
+        // Catch the rising edge even if the next IRQ samples a new low pulse.
+        releaseEndedBusStrobe();
     }
 
     asm volatile ("dsb":::"memory");
@@ -4843,8 +4828,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                 }
                 if (hasCommand)
                 {
-                    mldRunCommand(mldCmdOpcode);
-                    mldClearCommand();
+                    mldPulseState = MLD_COMMAND_READY;
                     return;
                 }
             }
@@ -5122,6 +5106,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
             if ((gpioSix & A15_PIN_BITMASK) == 0x00000000)
             {
                 bool isPort7F = ((gpioSix & A14_PIN_BITMASK) != 0x0);
+                bool mappingChanged = false;
                 if (!rom1Present)
                 {
                     // Record 0x7ffd write access for Internal ROMs
@@ -5148,7 +5133,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                     } else {
                         romPaged |= (rom1Paged ? 0x02 : 0x01);
                     }
-                    updateRomIndex(true);
+                    mappingChanged = true;
                 }
                 if (isPort7F)
                 {
@@ -5160,7 +5145,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                         divMmcState.bankRom01 = ((data & 0x10) != 0);
                         divMmcState.bankRom01Locked = ((data & 0x20) != 0);
                         updateDivMmcRamPtrs();
-                        updateRomIndex(true);
+                        mappingChanged = true;
                     }
                     if (divMmcState.enabled && IS_ROM_PAGED(ROM_DIVMMC) &&
                         !divMmcState.allRamActive &&
@@ -5210,10 +5195,10 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                         } else {
                             romPaged |= (rom1Paged ? 0x02 : 0x01);
                         }
-                        updateRomIndex(true);
+                        mappingChanged = true;
                     } else if (divMmcState.allRamEnabled)
                     {
-                        updateRomIndex(true);
+                        mappingChanged = true;
                     }
                     if (dskEnabled)
                     {
@@ -5236,6 +5221,11 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                 {
                     // Detect 0x0ffd write access for Centronics printer
                     printerByte = data;
+                }
+                // Publish one final mapping for all devices decoded by this write.
+                if (mappingChanged)
+                {
+                    updateRomIndex(true);
                 }
             } else if ((gpioSix & A14_PIN_BITMASK) != 0x0)
             {
@@ -5456,9 +5446,17 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                     {
                         // Share read-mode selection clocks with the physical drive chain.
                         // Keep erase and write controls isolated when the virtual drive owns them.
+                        const bool passControl = ((data & 0x0C) == 0x0C);
+                        if1ControlWriteActive = passControl;
+                        if (passControl)
+                        {
+                            divMmcUpdateInterfaceOne(true);
+                        }
                         mdrCartridge.writeControl(data);
-                        if1ControlWriteActive = ((data & 0x0C) == 0x0C);
-                        divMmcUpdateInterfaceOne(if1ControlWriteActive);
+                        if (!passControl)
+                        {
+                            divMmcUpdateInterfaceOne();
+                        }
                     }
                     break;
                 case 0xeb :
@@ -5537,8 +5535,6 @@ FASTRUN void isrDivMmcM1Event(uint16_t address)
         {
             PAGE_OUT_ROM(ROM_DIVMMC);
         }
-        updateRomIndex(false);
-
         // Disable the DivMMC, and enable the Interface 1
         if (divMmcState.toggle && !divMmcState.allRamActive)
         {
@@ -5548,6 +5544,7 @@ FASTRUN void isrDivMmcM1Event(uint16_t address)
             divMmcState.romEnabled = false;
             interface1Enabled = interface1Present;
         }
+        updateRomIndex(false);
     }
 }
 
@@ -5576,16 +5573,16 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
         (pages < (1UL << (ROM_ZXC2 + 1))) &&
         (!zxC2ShadowRom || ((pages & (1UL << ROM_ZXC2)) != 0)))
     {
-        uint8_t bank = (address & 0x0f) << 1;
-        if ((address & 0x08) && zxC3Present)
-        {
-            bank &= 0x0e;
-        }
         const bool pageIn = ((address & 0x10) == 0);
         const bool driveFirst = pageIn && ((romArrayPresent & BANK_RAM) != 0);
         if (driveFirst)
         {
             // The paging window is in the upper 8KB of the new 16KB bank.
+            uint8_t bank = (address & 0x0f) << 1;
+            if ((address & 0x08) && zxC3Present)
+            {
+                bank &= 0x0e;
+            }
             volatile uint8_t* cartridge = (volatile uint8_t*)divMmcExtRamArray;
             uint8_t data = cartridge[(bank * RAM_PAGE_SIZE) + address];
             if (zxC3EraseBusy)
@@ -5596,7 +5593,14 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
                     data = 0x08;
                 }
             }
-            writeMappedReadDataInline(data, divMmcState.enabled || !interface1Present);
+            // IF1 and Multiface allow the physical IF1 underneath DivMMC.
+            // Inhibit it when this cartridge displaces one of those pages.
+            if ((pages < (1UL << ROM_DIVMMC)) && divMmcState.enabled)
+            {
+                digitalWriteFast(IF1_DIS_PIN, 1);
+            }
+            digitalWriteFast(ROMCS_PIN, 1);
+            writeData(data);
             isrCartridgePageEvent(address);
             return;
         }
@@ -5607,6 +5611,24 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
             writeRomData(address);
             isrCartridgePageEvent(address);
             return;
+        }
+        if (!pageIn && (pages & (1UL << ROM_ZXC2)))
+        {
+            // Present the underlying Spectrum ROM byte before committing the
+            // cartridge's bank and lock bits. All four system ROMs use the
+            // same physical IF1 gate as the outgoing cartridge.
+            const uint32_t underlying = (pages & ~(1UL << ROM_ZXC2)) | 1U;
+            if (underlying < (1UL << ROM_IF1))
+            {
+                const unsigned systemRom = 31U - __builtin_clz(underlying);
+                if (romArrayPresent & (1U << systemRom))
+                {
+                    digitalWriteFast(ROMCS_PIN, 1);
+                    writeData(romArray[systemRom * 2 + 1][address & (RAM_PAGE_SIZE - 1)]);
+                    isrCartridgePageEvent(address);
+                    return;
+                }
+            }
         }
         isrCartridgePageEvent(address);
         writeRomData(address);
@@ -5666,18 +5688,20 @@ FASTRUN void isrNmiReadEvent()
         {
             if ((romArrayPresent & BANK_MENU) != 0)
             {
-                writeMappedReadData(romArray[ROM_PAGE_MENU][0x66], true);
+                digitalWriteFast(IF1_DIS_PIN, 1);
+                digitalWriteFast(ROMCS_PIN, 1);
+                writeData(romArray[ROM_PAGE_MENU][0x66]);
                 isrNmiPageEvent(ROM_MENU, true);
                 return;
             }
-        } else if (!mf128ActiveNMI && mf128Present &&
+        } else if ((mf128Present & !mf128ActiveNMI) &&
             (target != ROM_DIVMMC) && (target != ROM_ROM3) &&
             ((romArraySelected & (BANK_ROM0 | BANK_ROM1 | BANK_ROM3 |
                 BANK_MF128)) != 0))
         {
             if ((romArrayPresent & BANK_MF128) != 0)
             {
-                writeMappedReadData(romArray[ROM_PAGE_MF128][0x66], !interface1Present);
+                writeMultifaceReadData(romArray[ROM_PAGE_MF128][0x66]);
                 isrNmiPageEvent(ROM_MF128, true);
                 return;
             }
@@ -5731,8 +5755,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                     const bool driveFirst = ((romArrayPresent & BANK_MF128) != 0);
                     if (driveFirst)
                     {
-                        writeMappedReadData(romArray[ROM_PAGE_MF128][0x67],
-                            !interface1Present);
+                        writeMultifaceReadData(romArray[ROM_PAGE_MF128][0x67]);
                     }
 
                     // Directly page in the Multiface 128 from ROM 0/1/3
@@ -5746,21 +5769,25 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                     }
                 }
 
+                // Only the immediate DivMMC window can change this byte.
+                const bool immediate = ((address & 0xff00) == 0x3d00);
+                if (!immediate)
+                {
+                    writePagedRomData(address);
+                }
                 if (divMmcState.romEnabled &&
                     (!divMmcState.allRamEnabled ||
                         !divMmcState.mapDisable))
                 {
                     // Detect M1 cycle for DivMMC paging
-                    if ((address & 0xff00) == 0x3d00)
+                    if (immediate)
                     {
-                        const bool driveFirst = ((romArrayPresent & BANK_DIVMMC) != 0);
+                        const bool driveFirst = ((romArrayPresent & BANK_DIVMMC) != 0) ||
+                            divMmcState.allRamActive;
                         if (driveFirst)
                         {
                             // System ROM and DivMMC use the same IF1 gate state.
-                            if (!romEnabled)
-                            {
-                                digitalWriteFast(ROMCS_PIN, 1);
-                            }
+                            digitalWriteFast(ROMCS_PIN, 1);
                             writeData(divMmcRamPtr[address & (RAM_PAGE_SIZE - 1)]);
                         }
                         divMmcState.autoMap = true;
@@ -5770,15 +5797,6 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                         romSelected = ROM_DIVMMC;
                         romArraySelected = BANK_DIVMMC;
                         updateRomPtr(true);
-
-                        // Write ROM data to bus
-                        if (!driveFirst)
-                        {
-                            writeDivMmcRomData(address);
-                        }
-                    } else {
-                        // Write ROM data to bus
-                        writePagedRomData(address);
                     }
 
                     // Detect post-M1 cycle for DivMMC paging
@@ -5795,8 +5813,10 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                         updateRomPtr(false);
                     }
                 } else {
-                    // Write ROM data to bus
-                    writePagedRomData(address);
+                    if (immediate)
+                    {
+                        writePagedRomData(address);
+                    }
 
                     // Detect post-M1 cycle for Interface 1 paging
                     if ((interface1Enabled || zxC2ShadowRom) &&
@@ -6052,17 +6072,23 @@ inline void isrPortReadEvent(uint32_t gpioSix)
             }
             break;
         case 0xe7 :
-            if (interface1Enabled && mdrCartridge.isDriveSelected())
+            if (interface1Enabled)
             {
-                digitalWriteFast(IF1_DIS_PIN, 1);
-                writeData(mdrCartridge.readData());
+                uint8_t data;
+                if (mdrCartridge.readData(data))
+                {
+                    writeData(data);
+                }
             }
             break;
         case 0xef :
-            if (interface1Enabled && mdrCartridge.isDriveSelected())
+            if (interface1Enabled)
             {
-                digitalWriteFast(IF1_DIS_PIN, 1);
-                writeData(mdrCartridge.getStatusByte());
+                uint8_t data;
+                if (mdrCartridge.getStatusByte(data))
+                {
+                    writeData(data);
+                }
             }
             break;
         case 0xeb :
@@ -6151,15 +6177,7 @@ inline void isrRdEvent(uint32_t gpioSix)
     if ((gpioSix & ROM_ADDRESS_MASK) == 0)
     {
         const uint32_t gpioNine = (*(volatile uint32_t *)IMXRT_GPIO9_ADDRESS);
-        if ((gpioNine & ROMCS_IN_PIN_BITMASK) != 0)
-        {
-            if (busRdActive)
-            {
-                clearReadData();
-            }
-            return;
-        }
-        if (!busRdActive)
+        if ((gpioNine & ROMCS_IN_PIN_BITMASK) == 0)
         {
             const uint16_t address = decodeAddress(gpioSix);
             // These reads cannot change cartridge banks or finish a snapshot.
@@ -6180,13 +6198,13 @@ inline void isrRdEvent(uint32_t gpioSix)
             } else {
                 isrRomReadEvent(address, gpioNine);
             }
-            busRdActive = true;
+            busActiveStrobe = RD_PIN_BITMASK;
         }
-    } else if (!busRdActive && ((gpioSix & IOREQ_PIN_BITMASK) == 0))
+    } else if ((gpioSix & IOREQ_PIN_BITMASK) == 0)
     {
         isrPortReadEvent(gpioSix);
         // This vector cannot re-enter itself. Latch after driving data so the
         // next queued edge cannot replay a read, without delaying its byte.
-        busRdActive = true;
+        busActiveStrobe = RD_PIN_BITMASK;
     }
 }
