@@ -19,6 +19,7 @@ peripherals connected to your ZXTeensyIF1.
 - [Using the In-Game Menu](#using-the-in-game-menu)
 - [Saving and loading states](#saving-and-loading-states)
 - [Browsing a tape](#browsing-a-tape)
+- [Recording a tape](#recording-a-tape)
 - [Applying POK trainers](#applying-pok-trainers)
 - [About and diagnostics](#about-and-diagnostics)
 - [Updating the firmware](#updating-the-firmware)
@@ -411,6 +412,10 @@ ZXTeensyIF1 button while a program is running.
 Choose **Back** to resume the program. **Back and Play Tape** resumes it and
 starts or continues playback of the loaded tape.
 
+**Record Tape** starts capturing tape output from the running program. While
+recording, it changes to **Save Tape**, which stops capture and writes it to the
+SD card. See [Recording a tape](#recording-a-tape) for the steps and requirements.
+
 The menu also provides file browsing, save states, tape controls and drive
 entries. Select a mounted drive's eject entry to unmount it.
 
@@ -432,7 +437,7 @@ Other actions include:
 ### Reading the status lines
 
 The status lines show ROM and RAM banking, disk activity, temperature and time.
-For example, the screenshot shows `ROM: 0imd--z-- RAM: 0`.
+For example, the screenshot shows `ROM: 0imd----- RAM: 0`.
 
 The first character after **ROM:** identifies the selected system soft ROM bank
 (`0` to `3`), or **-** when none is reported. The remaining characters describe
@@ -544,6 +549,54 @@ Tape progress appears as a percentage beside the tape's eject entry. Selecting
 that entry removes the loaded tape. Tape playback overdrives the ULA and locks
 the keyboard while playing; use the ZXTeensyIF1 button to pause playback and
 access the menu.
+
+## Recording a tape
+
+Use **Record Tape** in the In-Game Menu to capture standard-speed Spectrum tape
+saves as a `.tap` file on the SD card.
+
+1. To append to an existing tape, load its `.tap` file through **Browse SD card**
+   first. To start a new tape, eject any loaded TAP using its tape eject entry.
+2. Choose **Record Tape**, then **Back** to resume the program. The recording
+   action stays in the menu as **Save Tape**.
+3. Use the program's tape-save option, or a BASIC tape `SAVE` command, such as
+   `SAVE "DEMO"` on a 48K Spectrum. Wait until the whole save has finished before
+   opening the menu again. You can capture several saves before writing the file.
+4. Press the ZXTeensyIF1 button and choose **Save Tape** to stop recording and
+   write the captured blocks to the SD card.
+
+![In-Game Menu while recording, with Save Tape selected](Images/in-game-recording-page-1.png)
+
+After saving, the tape is loaded for playback. Use **Browse Tape** to choose a
+block, then **Back and Play Tape** to play it. Choosing **Record Tape** again
+appends further saves to this TAP file.
+
+With a TAP loaded when recording starts, new blocks are appended to the end of
+that file, regardless of its playback position. Otherwise, a new file is created
+in the SD card's root directory as `tape-YYYYMMDD-HHMMSS.tap`, using the RTC time.
+A numeric suffix is added if that name already exists. A loaded `.tzx` also
+starts a new TAP recording; the TZX file is left unchanged.
+
+### Availability and recording limits
+
+**Record Tape** appears when the shared tape RAM is available for recording.
+DivMMC's **Enable 512KB RAM** must be off when DivMMC is in use, and a cartridge
+or snapshot loader must not be using that RAM. The HTTP server must be stopped
+and **Enable VTX5000** must be off. Change these settings in the Main Menu before
+starting the session if needed.
+
+Recording uses the same RAM as tape playback. While recording, **Back and Play
+Tape**, **Browse Tape** and the tape eject entry are hidden, and another tape
+cannot be loaded. Choose **Save Tape** before switching tapes.
+
+The recording is buffered in RAM until **Save Tape** is selected. If that buffer
+fills, capture stops; choose **Save Tape** to keep the complete blocks already
+captured. Only complete, checksum-valid blocks with standard Spectrum ROM timing
+are saved. Turbo saves, other tones and incomplete blocks are discarded. If no
+valid blocks were captured, no new file is created.
+
+If saving fails, the menu retains the recording buffer. Resolve the SD card
+problem and choose **Save Tape** again to retry.
 
 ## Applying POK trainers
 

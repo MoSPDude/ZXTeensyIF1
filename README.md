@@ -138,7 +138,7 @@ It borrows content, ideas and inspiration from,
 
 * http://www.pjrc.com/teensy/
     * Teensyduino Core and SdFat libraries - provides all the Teensy 4.1 functionality
-    * Reused parts of code for the RTC, SDHC and UART drivers
+    * Reused parts of code for the Yield, RTC, SDHC and UART drivers
 * https://github.com/SensoriumEmbedded/TeensyROM
     * Initial code and parts for the Teensy 4.1 firmware
 * https://github.com/TomDDG/ZXPicoIF2Lite
@@ -384,8 +384,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:208608, data:139776, headers:8988   free for files:7769092
-   RAM1: variables:310848, code:163656, padding:184   free for local variables:49600
+  FLASH: code:208512, data:139776, headers:9084   free for files:7769092
+   RAM1: variables:310816, code:163560, padding:280   free for local variables:49632
    RAM2: variables:495584  free for malloc/new:28704
 ```
 

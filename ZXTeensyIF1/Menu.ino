@@ -1032,12 +1032,13 @@ char* menuGenerateInGame(char* ptr)
         ptr, MENU_STRINGS[STRING_OPEN_LOAD_STATE_SLOT], 0);
 
     // Add tape and disk options
-    if (tapRecorder.ownsBuffer() || isTapRecorderRamAvailable())
+    const bool isTapeRecord = tapRecorder.ownsBuffer();
+    if (isTapeRecord || isTapRecorderRamAvailable())
     {
         ptr = menuInsertSetting(MENU_ACTION_IN_GAME_RECORD_TAPE, 0, ptr,
-            MENU_STRINGS[tapRecorder.ownsBuffer() ? STRING_SAVE_TAPE : STRING_RECORD_TAPE], 0);
+            MENU_STRINGS[isTapeRecord ? STRING_SAVE_TAPE : STRING_RECORD_TAPE], 0);
     }
-    if (tzxPresent)
+    if (tzxPresent && !isTapeRecord)
     {
         if (tzxEnabled)
         {
