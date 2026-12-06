@@ -391,6 +391,11 @@ class TzxPlayerZXTeensy
         {
             return isStreamed;
         }
+
+        inline bool isTzxFile() const
+        {
+            return isTzxTapeFile;
+        }
 };
 
 #endif

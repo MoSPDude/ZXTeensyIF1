@@ -1029,6 +1029,11 @@ char* menuGenerateInGame(char* ptr)
         ptr, MENU_STRINGS[STRING_OPEN_LOAD_STATE_SLOT], 0);
 
     // Add tape and disk options
+    if (tapRecorder.ownsBuffer() || isTapRecorderRamAvailable())
+    {
+        ptr = menuInsertSetting(MENU_ACTION_IN_GAME_RECORD_TAPE, 0, ptr,
+            MENU_STRINGS[tapRecorder.ownsBuffer() ? STRING_SAVE_TAPE : STRING_RECORD_TAPE], 0);
+    }
     if (tzxPresent)
     {
         if (tzxEnabled)
@@ -3180,7 +3185,11 @@ bool menuPerformSelection(uint8_t index)
             }
             break;
         case MENU_ACTION_BROWSER_LOAD_TZX :
-            if ((menuCurrent == MENU_TYPE_BROWSER_OPEN) ||
+            if (tapRecorder.ownsBuffer())
+            {
+                menuPrintDebug(false, F_CSTR("Stop TAP recording first"));
+                menuCurrent = menuTopMenu;
+            } else if ((menuCurrent == MENU_TYPE_BROWSER_OPEN) ||
                 menuUpdateBrowserPath(entryIndex))
             {
                 strncpy(cfgData.tapeFileName, menuBrowserPath, MAX_PATH);
@@ -3349,6 +3358,7 @@ bool menuPerformSelection(uint8_t index)
             }
             break;
         case MENU_ACTION_IN_GAME_EJECT_TAPE :
+        case MENU_ACTION_IN_GAME_RECORD_TAPE :
             menuCurrent = menuTopMenu;
             return false;
         case MENU_ACTION_START_SERVER :
@@ -3676,6 +3686,12 @@ char* menuGetTapeFileName()
 void menuClearTapeFileName()
 {
     cfgData.tapeFileName[0] = 0;
+}
+
+void menuSetTapeFileName(const char* fileName)
+{
+    strncpy(cfgData.tapeFileName, fileName, MAX_PATH);
+    cfgData.tapeFileName[MAX_PATH - 1] = 0;
 }
 
 File menuGetMenuRomFile(char* romName, rom_type_t* romType, bool updatePath)

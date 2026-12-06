@@ -11,6 +11,7 @@
 #include "RtcZXTeensy.h"
 #include "EspNtpZXTeensy.h"
 #include "TzxPlayerZXTeensy.h"
+#include "TapRecorderZXTeensy.h"
 #include "Dsk765ZXTeensy.h"
 #include "MdrZXTeensy.h"
 #include "PrinterZXTeensy.h"
@@ -19,6 +20,7 @@
 
 extern "C" volatile uint32_t systick_millis_count;
 extern "C" uint32_t set_arm_clock(uint32_t frequency);
+extern volatile bool httpEnabled;
 
 static const char PROGMEM VERSION_STR[9] = ZXTEENSY_VERSION;
 
@@ -79,7 +81,8 @@ typedef enum {
     MENU_ACTION_IN_GAME_NMI,
     MENU_ACTION_IN_GAME_MF128,
     MENU_ACTION_IN_GAME_DIVMMC,
-    MENU_ACTION_IN_GAME_RESET
+    MENU_ACTION_IN_GAME_RESET,
+    MENU_ACTION_IN_GAME_RECORD_TAPE
 } menu_action_t;
 
 typedef enum {
@@ -688,6 +691,8 @@ uint32_t usbFsGeneration = 0;
 
 // Tape player
 TzxPlayerZXTeensy tzxPlayer;
+DMAMEM TapRecorderZXTeensy::PulseBuffer tapRecorderPulses;
+TapRecorderZXTeensy tapRecorder(tapRecorderPulses);
 volatile bool tzxPresent = false;
 volatile bool tzxEnabled = false;
 
@@ -1038,7 +1043,78 @@ inline __attribute__((always_inline, optimize("O3"))) void resetSdSpi()
 inline bool isTzxRamAvailable()
 {
     return ((!divMmcState.present || !divMmcState.extRamEnabled) &&
-        ((romArrayPresent & BANK_RAM) == 0));
+        ((romArrayPresent & BANK_RAM) == 0) && !tapRecorder.ownsBuffer());
+}
+
+inline bool isTapRecorderRamAvailable()
+{
+    return (isTzxRamAvailable() && !httpEnabled && !modemPresent);
+}
+
+FLASHMEM bool beginTapRecording()
+{
+    bool success = false;
+    if (isTapRecorderRamAvailable())
+    {
+        const char* appendFileName = ((tzxEnabled && !tzxPlayer.isTzxFile()) ?
+            menuGetTapeFileName() : 0);
+        // Release the player before publishing the shared buffer to the recorder.
+        tzxEnabled = false;
+        tzxPlayer.end();
+        success = tapRecorder.begin(divMmcExtRamArray[0], sizeof(divMmcExtRamArray),
+            appendFileName);
+        if (success)
+        {
+            menuClearTapeFileName();
+        }
+    }
+    return success;
+}
+
+FLASHMEM void updateTapRecording(const bool isStateReset)
+{
+    if (tapRecorder.ownsBuffer())
+    {
+        bool success = (beginSdfsSd() && tapRecorder.end());
+        if (success)
+        {
+            const char* fileName = tapRecorder.getOutputPath();
+            if (fileName[0] != 0)
+            {
+                // Keep the saved tape selected for playback and subsequent appends.
+                menuSetTapeFileName(fileName);
+
+                // Load the tape into the player after save
+                if (!isStateReset)
+                {
+                    tzxPresent = isTzxRamAvailable();
+                    if (tzxPresent)
+                    {
+                        tzxEnabled = tzxPlayer.begin(menuGetTapeFileName(),
+                            divMmcExtRamArray[0], 0, menuMachineIs48k());
+                        if (tzxEnabled)
+                        {
+                            divMmcState.extRamEnabled = false;
+                        } else {
+                            menuPrintDebug(false, F_CSTR("TAP reload failed"));
+                        }
+                    }
+                }
+            }
+        } else {
+            menuPrintDebug(false, F_CSTR("TAP save failed; buffer retained"));
+        }
+        if (tapRecorder.hasOverrun())
+        {
+            menuPrintDebug(false, F_CSTR("TAP pulse overrun: blocks skipped"));
+        }
+    } else if (!isStateReset)
+    {
+        if (!beginTapRecording())
+        {
+            menuPrintDebug(false, F_CSTR("TAP recording failed"));
+        }
+    }
 }
 
 // NOTE: sdSpiOnTick is main loop, so optimize
@@ -2924,11 +3000,14 @@ void handleHardStateReset()
 
 void handleStateReset()
 {
-    menuStorageClose();
     // Clear any pending NMI
     nmiPending = false;
     nmiRomTarget = ROM_ROM0;
     digitalWriteFast(NMI_PIN, 0);
+
+    // Commit tape and file manager writes
+    updateTapRecording(true);
+    menuStorageClose();
 
     // Close any partially saved slots
     if (isStateSaveActive())
@@ -3114,10 +3193,6 @@ void handleStateReset()
             {
                 tzxEnabled = true;
                 divMmcState.extRamEnabled = false;
-                if (!tzxPlayer.isStreamingFile())
-                {
-                    menuClearTapeFileName();
-                }
             } else {
                 tzxEnabled = false;
             }
@@ -3377,6 +3452,7 @@ FASTRUN void loop()
         sdSpiOnTick();
         espUart.onTick();
         tzxPlayer.onTick();
+        tapRecorder.onTick();
         zxC3OnTick();
         printerPort.onTick();
         rtcTeensy.onTick();
@@ -3538,16 +3614,15 @@ FASTRUN void loop()
                         {
                             tzxEnabled = tzxPlayer.begin(menuGetTapeFileName(),
                                 divMmcExtRamArray[0], 0, menuMachineIs48k());
-                            if (tzxEnabled && !tzxPlayer.isStreamingFile())
-                            {
-                                menuClearTapeFileName();
-                            }
                         }
                         break;
                     case MENU_ACTION_IN_GAME_EJECT_TAPE :
                         tzxPlayer.end();
                         menuClearTapeFileName();
                         tzxEnabled = false;
+                        break;
+                    case MENU_ACTION_IN_GAME_RECORD_TAPE :
+                        updateTapRecording(false);
                         break;
                     case MENU_ACTION_BROWSER_LOAD_MF128 :
                         if (mf128Present && beginSdfsSd())
@@ -4985,6 +5060,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
         if ((port_ & 0x01) == 0)
         {
             // Perform I/O 0bXXXXXXX0 (0xfffe) write access
+            tapRecorder.writeData(data, ARM_DWT_CYCCNT);
             const uint8_t border = data & 0x07;
 #ifdef HDMI_CDC_OUTPUT
             const uint8_t previous = hdmiCdcUlaBeeper;
