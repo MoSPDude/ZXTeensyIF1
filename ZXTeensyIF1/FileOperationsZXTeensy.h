@@ -34,16 +34,18 @@ class FileOperationsZXTeensy
         }
 
         // Roll back only the destination created by this copy.
+        // NOTE: Merged jobs keep completed entries and clean up only a partial file.
         void fail(http_workspace_t& state, bool destinationPresent = true)
         {
             close();
             bool rollback = (((state.phase == FILE_COPY_TREE) ||
-                (state.phase == FILE_COPY_DATA)) && state.ownsDestination &&
+                (state.phase == FILE_COPY_DATA)) &&
+                (state.ownsDestination || (state.merge && (state.phase == FILE_COPY_DATA))) &&
                 destinationPresent);
             state.failed = true;
             state.phase = FILE_DONE;
             if (rollback && tree.begin(&state.tree, state.destinationVolume,
-                state.destinationRoot, -1))
+                state.merge ? state.destinationPath : state.destinationRoot, -1))
             {
                 state.phase = FILE_ROLLBACK;
             }
@@ -91,7 +93,8 @@ class FileOperationsZXTeensy
             state.entries = 0;
             state.phase = FILE_COPY_TREE;
             if ((state.operation == FILE_MOVE) &&
-                (state.sourceVolume == state.destinationVolume))
+                (state.sourceVolume == state.destinationVolume) && !state.contents &&
+                (!state.merge || !state.destinationVolume->exists(state.destinationRoot)))
             {
                 state.failed = !state.sourceVolume->rename(state.sourcePath,
                     state.destinationRoot);
@@ -100,12 +103,16 @@ class FileOperationsZXTeensy
                 state.sourcePath, state.depth))
             {
                 fail(state);
+            } else if (state.contents && !tree.entry.isDirectory())
+            {
+                fail(state);
             }
         }
 
         void begin(http_workspace_t& state, FsVolume* source, const char* path,
             FsVolume* destination, file_operation_t operation, int depth = -1,
-            bool replace = false)
+            bool replace = false, bool merge = false, bool contents = false,
+            bool overwrite = false)
         {
             close();
             state.sourceVolume = source;
@@ -115,9 +122,15 @@ class FileOperationsZXTeensy
             state.depth = depth;
             state.bytes = 0;
             state.entries = 0;
+            state.ignored = 0;
+            state.retainedLevel = -1;
             state.failed = false;
             state.aborted = false;
             state.ownsDestination = false;
+            state.merge = merge;
+            state.contents = contents;
+            state.overwrite = overwrite;
+            state.ignoredEntry = false;
             state.phase = FILE_DONE;
             if (operation != FILE_NONE)
             {
@@ -162,29 +175,62 @@ class FileOperationsZXTeensy
                 http_tree_event_t event = tree.step();
                 if ((event == HTTP_TREE_ENTRY) && (state.phase == FILE_COPY_TREE))
                 {
-                    int length = snprintf(state.destinationPath, MAX_PATH, "%s%s",
-                        state.destinationRoot, state.tree.path + state.tree.rootLength);
-                    bool created = false;
-                    if ((length > 0) && (length < MAX_PATH))
+                    const char* relative = state.tree.path + state.tree.rootLength;
+                    if (*relative == '/')
                     {
-                        if (tree.entry.isDirectory())
+                        ++relative;
+                    }
+                    int length = snprintf(state.destinationPath, MAX_PATH, "%s%s%s",
+                        state.destinationRoot,
+                        (*relative && strcmp(state.destinationRoot, "/") ? "/" : ""), relative);
+                    bool success = ((length > 0) && (length < MAX_PATH));
+                    bool created = false;
+                    state.ignoredEntry = false;
+                    if (success && !(state.contents && (state.tree.level == 0)))
+                    {
+                        bool exists = state.destinationVolume->exists(state.destinationPath);
+                        bool directory = false;
+                        if (state.merge && exists)
                         {
-                            created = (!state.destinationVolume->exists(state.destinationPath) &&
-                                state.destinationVolume->mkdir(state.destinationPath));
-                        } else {
-                            created = output.open(state.destinationVolume, state.destinationPath,
-                                O_WRONLY | O_CREAT | O_EXCL);
-                            if (created)
+                            success = output.open(state.destinationVolume, state.destinationPath, O_RDONLY);
+                            directory = output.isDirectory();
+                            output.close();
+                        }
+                        if (success)
+                        {
+                            if (state.merge && exists &&
+                                ((tree.entry.isDirectory() && !directory) ||
+                                (!tree.entry.isDirectory() && (directory || !state.overwrite))))
                             {
-                                state.phase = FILE_COPY_DATA;
+                                // Keep conflicts in the source while allowing the rest of the job to finish.
+                                state.ignoredEntry = true;
+                                ++state.ignored;
+                                int retained = (int)state.tree.level - (tree.entry.isDirectory() ? 0 : 1);
+                                if (retained > state.retainedLevel)
+                                {
+                                    state.retainedLevel = retained;
+                                }
+                                state.tree.phase = HTTP_TREE_LEAVE;
+                            } else if (tree.entry.isDirectory())
+                            {
+                                created = (!exists && state.destinationVolume->mkdir(state.destinationPath));
+                                success = (created || (state.merge && directory));
+                            } else {
+                                created = output.open(state.destinationVolume, state.destinationPath,
+                                    O_WRONLY | O_CREAT | (state.merge && state.overwrite ? O_TRUNC : O_EXCL));
+                                success = created;
+                                if (success)
+                                {
+                                    state.phase = FILE_COPY_DATA;
+                                }
+                            }
+                            if (created && (state.tree.level == 0) && !state.merge)
+                            {
+                                state.ownsDestination = true;
                             }
                         }
                     }
-                    if (created && (state.tree.level == 0))
-                    {
-                        state.ownsDestination = true;
-                    }
-                    if (!created)
+                    if (!success)
                     {
                         fail(state);
                     }
@@ -192,7 +238,26 @@ class FileOperationsZXTeensy
                 {
                     if (state.phase == FILE_COPY_TREE)
                     {
-                        ++state.entries;
+                        bool contentsRoot = (state.contents && (state.tree.level == 0));
+                        bool retained = (tree.entry.isDirectory() &&
+                            (state.retainedLevel >= (int)state.tree.level));
+                        if (retained)
+                        {
+                            state.retainedLevel = (int)state.tree.level - 1;
+                        }
+                        if (!state.ignoredEntry && !contentsRoot)
+                        {
+                            // Delete moved entries only after their destination data has synced.
+                            // NOTE: Retained directories still contain ignored source entries.
+                            bool remove = (state.merge && (state.operation == FILE_MOVE) && !retained);
+                            if (remove && !tree.removeEntry())
+                            {
+                                fail(state);
+                            } else {
+                                ++state.entries;
+                            }
+                        }
+                        state.ignoredEntry = false;
                     } else if (tree.removeEntry())
                     {
                         if (state.operation == FILE_DELETE)
@@ -208,7 +273,7 @@ class FileOperationsZXTeensy
                     {
                         startCopy(state);
                     } else if ((state.phase == FILE_COPY_TREE) &&
-                        (state.operation == FILE_MOVE))
+                        (state.operation == FILE_MOVE) && !state.merge)
                     {
                         // Keep the entire source until all destination files have synced.
                         state.phase = FILE_DELETE_TREE;

@@ -198,9 +198,15 @@ the normal file browser.
 ### Copying or moving files
 
 1. Select a file, or enter a directory and select **.** to act on that directory.
-2. Choose **Copy** or **Move**.
+2. Choose **Copy** or **Move** to include the selected directory itself, or
+   **Copy Contents** or **Move Contents** to transfer everything inside it
+   directly into the destination. **Move Contents** keeps the selected source
+   directory. Set **Overwrite files** here if existing files should be replaced;
+   it is off when the file manager opens.
 
 ![File management actions for a selected file](Images/file-actions.png)
+
+![Directory actions including Copy Contents and Move Contents](Images/file-directory-actions.png)
 
 3. Browse to the destination directory. Select **SD card** or **USB drive** to
    switch filesystems if needed.
@@ -209,17 +215,26 @@ the normal file browser.
 ![Choosing a destination on the USB drive](Images/file-destination.png)
 
 5. Choose **Copy Here** or **Move Here** to start. The source path is shown
-   beneath the action; the header shows the destination directory.
+   beneath the action; the header shows the destination directory. You can
+   also change **Overwrite files** before starting.
 
 ![Confirming a copy to the destination directory](Images/file-paste.png)
 
-Directories include all their contents. An existing destination with the same
-name is reported without replacing it. Volume roots cannot be copied, moved or
-deleted, and a directory cannot be copied or moved inside itself.
+Directories are transferred recursively, merging into any matching destination
+directories. For example, **Copy** of `dsks` into `media` creates or merges into
+`media/dsks`; **Copy Contents** puts the files and subdirectories directly into
+`media`. Existing files are ignored when **Overwrite files** is off, and the job
+continues. The status screen reports the ignored count. With the option on,
+matching files are replaced. A file/directory type conflict is ignored, including
+the subtree of a blocked directory, and counted as one ignored item.
 
-A move between filesystems copies the complete selection before deleting the
-source; a move within one filesystem renames it. To abandon a pending copy or
-move before starting it, choose **Cancel Action** in the browser.
+Moves remove source files after the corresponding destination files have synced.
+Ignored files remain in the source with their containing directories. A move
+within one filesystem renames the selection when the destination does not exist.
+Volume roots offer contents actions, but the roots themselves cannot be copied,
+moved or deleted. A directory cannot be copied or moved onto itself or an
+overlapping source/destination tree on the same filesystem. To abandon a pending
+copy or move before starting it, choose **Cancel Action** in the browser.
 
 ### Deleting files
 
@@ -234,13 +249,15 @@ Deleting a directory removes its contents as well.
 ### Progress and cancellation
 
 The progress menu refreshes while the job runs, showing the transfer direction,
-action, status, item count, kilobytes processed and current path. Long paths
+action, status, item count, ignored count, kilobytes processed and current path. Long paths
 wrap across multiple lines.
 
 ![File copy progress from SD card to USB drive](Images/file-progress.png)
 
 **Cancel Action** stops the job and cleans up an incomplete copy when the
 destination remains connected. **Cleaning up** appears during that cleanup.
+Completed transfers are kept, including source removals already completed by a
+move. When overwriting a file, cancellation cannot restore its previous contents.
 Cancelling deletion leaves any items already removed deleted. A disconnected
 drive stops the job; reconnecting a drive does not resume it.
 

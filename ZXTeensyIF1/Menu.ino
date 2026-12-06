@@ -168,7 +168,8 @@ uint8_t menuBrowserExpandedLineCount = 1;
 uint8_t menuBrowserExpandedMenuLine = 0;
 
 enum file_manager_action_t {
-    FM_SD, FM_USB, FM_CURRENT, FM_COPY, FM_MOVE, FM_DELETE,
+    FM_SD, FM_USB, FM_CURRENT, FM_COPY, FM_MOVE, FM_COPY_CONTENTS,
+    FM_MOVE_CONTENTS, FM_OVERWRITE, FM_DELETE,
     FM_CONFIRM_DELETE, FM_PASTE, FM_BACK, FM_CANCEL, FM_EXIT
 };
 
@@ -182,6 +183,8 @@ typedef struct {
     file_operation_t pending;
     bool usb;
     bool sourceUsb;
+    bool contents;
+    bool overwrite;
 } file_manager_state_t;
 
 bool fileManagerEnabled = false;
