@@ -11,6 +11,9 @@ peripherals connected to your ZXTeensyIF1.
 - [Main Menu](#main-menu)
 - [Browsing the SD card](#browsing-the-sd-card)
 - [Managing SD and USB files](#managing-sd-and-usb-files)
+- [Creating media images](#creating-media-images)
+- [Entering volume names and filenames](#entering-volume-names-and-filenames)
+- [Renaming files](#renaming-files)
 - [Loading a system ROM](#loading-a-system-rom)
 - [Loading a saved configuration](#loading-a-saved-configuration)
 - [Editing the configuration](#editing-the-configuration)
@@ -65,7 +68,7 @@ program.
 | **HTTP Server** | Starts or stops WiFi access to files on the SD card. |
 | **Load Configuration** | Loads a named configuration from `ZXTEENSY/CONFIGS`. |
 | **Edit Configuration** | Changes the boot options and enabled peripherals. |
-| **Manage SD card** | Copies, moves or deletes files and directories on the SD card and a connected USB drive. |
+| **Manage SD card** | Copies, moves, renames or deletes files on SD and USB, manages directories, and creates Microdrive, floppy and tape images on SD. |
 | **Disable and Reset** | Temporarily disables the ZXTeensyIF1 and resets the Spectrum. |
 | **About ZXTeensyIF1** | Displays the firmware version and credits, and offers firmware updates when an update file is present. |
 
@@ -188,9 +191,9 @@ filesystems. A tick marks the selected one; **USB drive** appears only while a
 drive is connected. Each filesystem remembers its current directory while the
 file manager is open.
 
-Select a directory to enter it, **..** to go up, or **.** to open actions for the
-current directory. Selecting a file opens its actions. Choose **Back** to return
-to the Main Menu.
+Select a directory to enter it, **..** to go up, or **Select Directory** to open
+actions for the current directory. Selecting a file opens its actions, including
+**Rename**. Choose **Close Browser** to return to the Main Menu.
 
 Use left and right to move through up to 12 pages within the current batch.
 **Next Pages** and **Previous Pages** load the next or previous batch, matching
@@ -198,20 +201,21 @@ the normal file browser.
 
 ### Copying or moving files
 
-1. Select a file, or enter a directory and select **.** to act on that directory.
+1. Select a file, or enter a directory and choose **Select Directory** to act on
+   that directory.
 2. Choose **Copy** or **Move** to include the selected directory itself, or
    **Copy Contents** or **Move Contents** to transfer everything inside it
    directly into the destination. **Move Contents** keeps the selected source
    directory. Set **Overwrite files** here if existing files should be replaced;
    it is off when the file manager opens.
 
-![File management actions for a selected file](Images/file-actions.png)
+![File actions including Copy, Move and Rename](Images/file-actions.png)
 
-![Directory actions including Copy Contents and Move Contents](Images/file-directory-actions.png)
+![SD directory actions including Create Media and contents transfers](Images/file-directory-actions.png)
 
 3. Browse to the destination directory. Select **SD card** or **USB drive** to
    switch filesystems if needed.
-4. Select **. (Action Here)** in the destination directory.
+4. Choose **Perform Action** in the destination directory.
 
 ![Choosing a destination on the USB drive](Images/file-destination.png)
 
@@ -237,9 +241,105 @@ moved or deleted. A directory cannot be copied or moved onto itself or an
 overlapping source/destination tree on the same filesystem. To abandon a pending
 copy or move before starting it, choose **Cancel Action** in the browser.
 
+### Creating media images
+
+From **Manage SD card**, select **SD card** and enter the directory where you
+want the new image. Choose **Select Directory**, then **Create Media**.
+Creation is available on SD; finish or cancel a pending copy or move first.
+
+![Create Media menu with Microdrive, 180KB floppy, 720KB floppy and tape choices](Images/create-media.png)
+
+| Action | Image extension | Volume name | Initial contents |
+|--------|-----------------|-------------|------------------|
+| **Create Microdrive image** | `.mdr` | Up to 10 characters | Formatted, writable cartridge with 254 sectors |
+| **Create 180KB FDD image** | `.dsk` | Up to 11 characters | Formatted, single-sided Spectrum +3 disk |
+| **Create 720KB FDD image** | `.dsk` | Up to 11 characters | Formatted, double-sided PCW disk |
+| **Create tape image** | `.tap` | No volume prompt | Empty tape, ready for recording |
+
+For a Microdrive or floppy image, enter its label at **Enter Volume Name:** and
+press **Enter**. This label is stored inside the image, separately from its SD
+filename. Floppy volume labels are stored uppercase. The new disks contain no
+boot system.
+
+![Entering the volume label for a new disk image](Images/text-input.png)
+
+Next, enter the SD filename at **Enter File Name:** and press **Enter** to create
+the image. You can omit the extension: for example, `DemoDisk` becomes
+`DemoDisk.dsk` for a floppy image. A matching extension is kept if you include
+it, including uppercase extensions such as `.DSK`.
+
+![Entering a new image filename with the end cursor visible](Images/media-file-name.png)
+
+**Create tape image** goes straight to **Enter File Name:**. For example,
+`My Saves` creates `My Saves.tap` without asking for a volume name.
+
+![Creating a blank TAP file by entering its filename](Images/tape-file-name.png)
+
+**Media image created** confirms success in the directory's actions menu.
+Choose **Cancel Action** to return to the file list and see the new image.
+An existing image is never overwritten, even with **Overwrite files** enabled;
+choose another filename if **Destination already exists** appears.
+
+Use **Browse SD card** from the Main Menu to load or mount the new image;
+the file manager provides file operations. See
+[Using a virtual Microdrive cartridge](#using-a-virtual-microdrive-cartridge)
+and [Mounting a Spectrum +3 floppy image](#mounting-a-spectrum-3-floppy-image).
+To record into a new TAP, load it through **Browse SD card** before choosing
+**Record Tape** in the In-Game Menu. An empty TAP has no blocks to play until
+you save a recording to it; see [Recording a tape](#recording-a-tape).
+
+### Entering volume names and filenames
+
+Media creation and Rename use the same text editor. The `|` marks the end of
+your text. New characters are added there; Delete removes the last character.
+The header and instructions remain visible while you type or delete.
+
+| Key | Action |
+|-----|--------|
+| **Enter** | Accept the current non-empty name |
+| **Caps Shift+0** (Delete) | Delete the last character |
+| **Caps Shift+letter** | Enter an uppercase letter |
+| **Symbol Shift+0** | Enter `_` |
+| **Symbol Shift+J** | Enter `-` |
+| **Symbol Shift+M** | Enter `.` in a filename |
+| **Caps Shift+Space** (Break) | Cancel and return to the media choices or file actions |
+
+Both name types accept letters, digits, spaces, `-` and `_`. Filenames also
+accept dots. Other characters are ignored. The volume-name limits are shown
+above; filenames accept up to 32 typed characters, including any extension you
+enter. Creation can append the image extension after that limit.
+
+Names must not begin with a space or dot, or end with a space or dot. If
+**Invalid name** appears, the current prompt is cleared so you can enter a new
+name. Enter just the filename, without a directory path: the selected directory
+determines where the image is created or the file is renamed.
+
+### Renaming files
+
+From **Manage SD card**, select a file on SD or USB and choose **Rename**.
+Rename is offered for files; directory actions provide the copy, move and
+contents operations. Finish or cancel any pending copy or move first.
+
+At **Enter File Name:**, enter the complete new filename, including the extension
+you want to keep, then press **Enter**. For example, enter `My Saves 2.tap` to
+rename `My Saves.tap`. Rename uses the
+[text entry controls and 32-character limit](#entering-volume-names-and-filenames)
+above. It does not append an extension for you.
+
+![Entering a new full filename for an existing tape image](Images/file-rename.png)
+
+The file stays in the same directory and keeps its contents. **File renamed**
+confirms success, and the header shows the new name. **Caps Shift+Space** cancels
+entry and returns to the file's actions with its original name.
+
+An existing destination is never overwritten, even with **Overwrite files**
+enabled. If **Destination already exists** appears, choose **Rename** again and
+use another name. Removing or replacing a USB drive during name entry cancels
+the operation; reconnect it and select the file again.
+
 ### Deleting files
 
-Select a file, or enter a directory and select **.**, then choose **Delete**.
+Select a file, or enter a directory and choose **Select Directory**, then **Delete**.
 Check the path in the header and choose **Confirm Delete** to start.
 **Cancel Action** returns to the file's actions without deleting it.
 
@@ -556,7 +656,10 @@ Use **Record Tape** in the In-Game Menu to capture standard-speed Spectrum tape
 saves as a `.tap` file on the SD card.
 
 1. To append to an existing tape, load its `.tap` file through **Browse SD card**
-   first. To start a new tape, eject any loaded TAP using its tape eject entry.
+   first. This also works with an empty TAP created using
+   [Create Media](#creating-media-images), letting you choose its directory and
+   filename before recording. To start a new tape with an automatic filename,
+   eject any loaded TAP using its tape eject entry.
 2. Choose **Record Tape**, then **Back** to resume the program. The recording
    action stays in the menu as **Save Tape**.
 3. Use the program's tape-save option, or a BASIC tape `SAVE` command, such as
@@ -576,6 +679,10 @@ that file, regardless of its playback position. Otherwise, a new file is created
 in the SD card's root directory as `tape-YYYYMMDD-HHMMSS.tap`, using the RTC time.
 A numeric suffix is added if that name already exists. A loaded `.tzx` also
 starts a new TAP recording; the TZX file is left unchanged.
+
+A newly created empty TAP stays selected for recording. It gains its first
+blocks when you choose **Save Tape** after capturing a complete save. If no
+valid blocks were captured, that file stays empty.
 
 ### Availability and recording limits
 

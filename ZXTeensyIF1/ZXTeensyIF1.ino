@@ -220,7 +220,8 @@ typedef enum {
     MENU_ROM_CMD_STATE_COMPLETE = 6,
     MENU_ROM_CMD_STATE_FAILED = 7,
     MENU_ROM_CMD_STATE_PREVIEW = 8,
-    MENU_ROM_CMD_BROWSER_EXPAND = 9
+    MENU_ROM_CMD_BROWSER_EXPAND = 9,
+    MENU_ROM_CMD_TEXT_INPUT = 10
 } menu_rom_action_t;
 
 typedef struct {
@@ -3761,7 +3762,7 @@ FASTRUN void loop()
             if (IS_ROM_PAGED(ROM_MENU) && !nmiPending)
             {
                 menuGenerate();
-                menuBuffer.write(MENU_ROM_CMD_REDRAW);
+                menuBuffer.write(menuGetRedrawCommand());
             }
         }
 

@@ -37,6 +37,11 @@ static const uint16_t MEM_BORDER = 0x4F8;
 static const uint16_t MEM_SP2 = 0x4F6;
 static const uint16_t MEM_MODE = 0x1FF8;
 static const uint16_t MEM_POS = 0x1FFD;
+// Keep the editor's shared buffer and limits in sync with Menu/menu.asm.
+static const uint16_t MEM_INPUT = 0x1F80;
+static const uint16_t MEM_INPUT_MAX = 0x1FE0;
+static const uint16_t MEM_INPUT_KIND = 0x1FE1;
+static const uint16_t MEM_INPUT_LEN = 0x1FE2;
 static const uint8_t Z80_MODE_48 = 0;
 static const uint8_t Z80_MODE_128 = 1;
 static const uint8_t Z80_MODE_UNKNOWN = 2;
@@ -70,6 +75,8 @@ typedef enum {
     MENU_TYPE_FILE_ACTIONS,
     MENU_TYPE_FILE_DELETE,
     MENU_TYPE_FILE_PROGRESS,
+    MENU_TYPE_CREATE_MEDIA,
+    MENU_TYPE_TEXT_INPUT,
     MENU_TYPE_BROWSER_OPEN_ROM,
     MENU_TYPE_BROWSER_MOUNT_HDF,
     MENU_TYPE_BROWSER_MOUNT_DSK,
@@ -171,13 +178,19 @@ uint8_t menuBrowserExpandedMenuLine = 0;
 enum file_manager_action_t {
     FM_SD, FM_USB, FM_CURRENT, FM_COPY, FM_MOVE, FM_COPY_CONTENTS,
     FM_MOVE_CONTENTS, FM_OVERWRITE, FM_DELETE,
-    FM_CONFIRM_DELETE, FM_PASTE, FM_BACK, FM_CANCEL, FM_EXIT
+    FM_CONFIRM_DELETE, FM_PASTE, FM_BACK, FM_CANCEL, FM_EXIT,
+    FM_CREATE_MEDIA, FM_CREATE_MDR, FM_CREATE_FDD_180, FM_CREATE_FDD_720,
+    FM_INPUT_CANCEL, FM_INPUT_DONE, FM_CREATE_TAP, FM_RENAME
 };
 
 typedef struct {
     char otherPath[MAX_PATH];
     char browserPath[MAX_PATH];
     const char* message;
+    char volumeName[12];
+    uint8_t mediaType;
+    uint8_t inputAction;
+    bool inputFileName;
     uint32_t sourceGeneration;
     uint32_t generation;
     uint32_t lastRedraw;
@@ -2638,8 +2651,13 @@ FLASHMEM __attribute__((noinline)) void menuGenerate()
         case MENU_TYPE_FILE_ACTIONS :
         case MENU_TYPE_FILE_DELETE :
         case MENU_TYPE_FILE_PROGRESS :
+        case MENU_TYPE_CREATE_MEDIA :
             menuGenerateBrowserHeader();
             textPtr = menuStorageMenu(textPtr);
+            break;
+        case MENU_TYPE_TEXT_INPUT :
+            menuGenerateBrowserHeader();
+            textPtr = menuStorageInputMenu(textPtr);
             break;
         case MENU_TYPE_BROWSER_OPEN_ROM :
             menuGenerateBrowserHeader();
@@ -3461,6 +3479,12 @@ inline bool menuIsInGameMenu()
 inline menu_action_t menuGetMenuAction()
 {
     return menuAction;
+}
+
+uint8_t menuGetRedrawCommand()
+{
+    return ((menuCurrent == MENU_TYPE_TEXT_INPUT) ?
+        MENU_ROM_CMD_TEXT_INPUT : MENU_ROM_CMD_REDRAW);
 }
 
 void menuPerformAction()

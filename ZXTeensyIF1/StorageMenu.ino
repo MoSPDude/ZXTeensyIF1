@@ -69,7 +69,129 @@ char* menuStorageControls(char* ptr)
     return ptr;
 }
 
-// Keep menu rendering in instruction RAM when called by menuGenerate.
+// Keep storage menu rendering in flash to leave instruction RAM available for bus handling.
+FLASHMEM __attribute__((noinline)) char* menuStorageProgressMenu(char* ptr, bool finished)
+{
+    // Display the progress status
+    // Let every status row return to the browser once the operation has ended.
+    menu_action_t action = (finished ? MENU_ACTION_FILE_MANAGER : MENU_ACTION_SETTING);
+    uint32_t index = (finished ? (uint32_t)FM_CANCEL : (uint32_t)SETTING_ACTION_NO_OP);
+    char label[MENU_STR_LEN + 1];
+    char kilobytes[MENU_KILOBYTE_TEXT_SIZE];
+    menu_string_t status = ((httpWorkspace.phase != FILE_DONE) ?
+        (httpWorkspace.phase == FILE_ROLLBACK ?
+            STRING_FILE_MANAGER_CLEANING : STRING_FILE_MANAGER_WORKING) :
+        (httpWorkspace.aborted ? STRING_FILE_MANAGER_STOPPED :
+            (httpWorkspace.failed ? STRING_FILE_MANAGER_FAILED : STRING_FILE_MANAGER_DONE)));
+    menuFormatKilobytes(kilobytes, sizeof(kilobytes), httpWorkspace.bytes);
+    menu_string_t operation = ((fileManagerState.pending == FILE_COPY) ?
+        (fileManagerState.contents ? STRING_FILE_MANAGER_COPY_CONTENTS : STRING_FILE_MANAGER_COPY) :
+        (fileManagerState.pending == FILE_MOVE) ?
+            (fileManagerState.contents ? STRING_FILE_MANAGER_MOVE_CONTENTS : STRING_FILE_MANAGER_MOVE) :
+            STRING_FILE_MANAGER_DELETE);
+    menu_string_t direction = ((fileManagerState.pending == FILE_DELETE) ?
+        STRING_FILE_MANAGER_CURRENT : (fileManagerState.sourceUsb ?
+            (fileManagerState.usb ?
+                STRING_FILE_MANAGER_USB_TO_USB : STRING_FILE_MANAGER_USB_TO_SD) :
+            (fileManagerState.usb ?
+                STRING_FILE_MANAGER_SD_TO_USB : STRING_FILE_MANAGER_SD_TO_SD)));
+    snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_PROGRESS],
+        MENU_STRINGS[direction], MENU_STRINGS[operation], MENU_STRINGS[status]);
+    ptr = menuInsertSetting(action, index, ptr, label, 0);
+    snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_COUNTS],
+        (unsigned long)httpWorkspace.entries, kilobytes);
+    ptr = menuInsertSetting(action, index, ptr, label, 0);
+    if (fileManagerState.pending != FILE_DELETE)
+    {
+        snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_IGNORED],
+            (unsigned long)httpWorkspace.ignored);
+        ptr = menuInsertSetting(action, index, ptr, label, 0);
+    }
+
+    // Display the file
+    *ptr++ = CHAR_BORDER;
+    ptr = menuInsertExpandedFile(action, ICON_TYPE_NONE, index, ptr, httpWorkspace.tree.path);
+    if (fileManagerState.message)
+    {
+        ptr = menuInsertSetting(action, index, ptr, fileManagerState.message, 0);
+    }
+    return ptr;
+}
+
+FLASHMEM __attribute__((noinline)) char* menuStorageCreateMediaMenu(char* ptr)
+{
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_TAP, ptr,
+        MENU_STRINGS[STRING_CREATE_TAP], 0);
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_MDR, ptr,
+        MENU_STRINGS[STRING_CREATE_MDR], 0);
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_FDD_180, ptr,
+        MENU_STRINGS[STRING_CREATE_FDD_180], 0);
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_FDD_720, ptr,
+        MENU_STRINGS[STRING_CREATE_FDD_720], 0);
+    return ptr;
+}
+
+FLASHMEM __attribute__((noinline)) char* menuStorageDeleteMenu(char* ptr)
+{
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CONFIRM_DELETE, ptr,
+        MENU_STRINGS[STRING_FILE_MANAGER_CONFIRM_DELETE], 0);
+    return ptr;
+}
+
+FLASHMEM __attribute__((noinline)) char* menuStoragePasteMenu(char* ptr)
+{
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_PASTE, ptr,
+        (fileManagerState.pending == FILE_COPY) ?
+            MENU_STRINGS[STRING_FILE_MANAGER_COPY_HERE] :
+            MENU_STRINGS[STRING_FILE_MANAGER_MOVE_HERE], 0);
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_OVERWRITE, ptr,
+        MENU_STRINGS[STRING_FILE_MANAGER_OVERWRITE], fileManagerState.overwrite);
+    *ptr++ = CHAR_BORDER;
+    ptr = menuInsertExpandedFile(MENU_ACTION_SETTING, ICON_TYPE_NONE,
+        SETTING_ACTION_NO_OP, ptr, httpURLPath);
+    return ptr;
+}
+
+FLASHMEM __attribute__((noinline)) char* menuStorageActionsMenu(char* ptr)
+{
+    FsFile selection = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
+    bool directory = selection.isDirectory();
+    bool file = (selection && !directory);
+    selection.close();
+    if (strcmp(menuBrowserPath, "/") != 0)
+    {
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_COPY], 0);
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_MOVE], 0);
+        if (file)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_RENAME, ptr,
+                MENU_STRINGS[STRING_FILE_MANAGER_RENAME], 0);
+        }
+    }
+    if (directory)
+    {
+        if (!fileManagerState.usb)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_MEDIA, ptr,
+                MENU_STRINGS[STRING_CREATE_MEDIA], 0);
+        }
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY_CONTENTS, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_COPY_CONTENTS], 0);
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE_CONTENTS, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_MOVE_CONTENTS], 0);
+    }
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_OVERWRITE, ptr,
+        MENU_STRINGS[STRING_FILE_MANAGER_OVERWRITE], fileManagerState.overwrite);
+    if (strcmp(menuBrowserPath, "/") != 0)
+    {
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_DELETE, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_DELETE], 0);
+    }
+    return ptr;
+}
+
 FLASHMEM __attribute__((noinline)) char* menuStorageMenu(char* ptr)
 {
     bool progress = (menuCurrent == MENU_TYPE_FILE_PROGRESS);
@@ -78,93 +200,297 @@ FLASHMEM __attribute__((noinline)) char* menuStorageMenu(char* ptr)
         (progress ? FM_CANCEL : FM_BACK), ptr,
         (finished ? MENU_STRINGS[STRING_CANCEL] :
             MENU_STRINGS[STRING_FILE_MANAGER_CANCEL]));
-    if (progress)
+    switch (menuCurrent)
     {
-        // Display the progress status
-        // Let every status row return to the browser once the operation has ended.
-        menu_action_t action = (finished ? MENU_ACTION_FILE_MANAGER : MENU_ACTION_SETTING);
-        uint32_t index = (finished ? (uint32_t)FM_CANCEL : (uint32_t)SETTING_ACTION_NO_OP);
-        char label[MENU_STR_LEN + 1];
-        char kilobytes[MENU_KILOBYTE_TEXT_SIZE];
-        menu_string_t status = ((httpWorkspace.phase != FILE_DONE) ?
-            (httpWorkspace.phase == FILE_ROLLBACK ?
-                STRING_FILE_MANAGER_CLEANING : STRING_FILE_MANAGER_WORKING) :
-            (httpWorkspace.aborted ? STRING_FILE_MANAGER_STOPPED :
-                (httpWorkspace.failed ? STRING_FILE_MANAGER_FAILED : STRING_FILE_MANAGER_DONE)));
-        menuFormatKilobytes(kilobytes, sizeof(kilobytes), httpWorkspace.bytes);
-        menu_string_t operation = ((fileManagerState.pending == FILE_COPY) ?
-            (fileManagerState.contents ? STRING_FILE_MANAGER_COPY_CONTENTS : STRING_FILE_MANAGER_COPY) :
-            (fileManagerState.pending == FILE_MOVE) ?
-                (fileManagerState.contents ? STRING_FILE_MANAGER_MOVE_CONTENTS : STRING_FILE_MANAGER_MOVE) :
-                STRING_FILE_MANAGER_DELETE);
-        menu_string_t direction = ((fileManagerState.pending == FILE_DELETE) ?
-            STRING_FILE_MANAGER_CURRENT : (fileManagerState.sourceUsb ?
-                (fileManagerState.usb ?
-                    STRING_FILE_MANAGER_USB_TO_USB : STRING_FILE_MANAGER_USB_TO_SD) :
-                (fileManagerState.usb ?
-                    STRING_FILE_MANAGER_SD_TO_USB : STRING_FILE_MANAGER_SD_TO_SD)));
-        snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_PROGRESS],
-            MENU_STRINGS[direction], MENU_STRINGS[operation], MENU_STRINGS[status]);
-        ptr = menuInsertSetting(action, index, ptr, label, 0);
-        snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_COUNTS],
-            (unsigned long)httpWorkspace.entries, kilobytes);
-        ptr = menuInsertSetting(action, index, ptr, label, 0);
-        if (fileManagerState.pending != FILE_DELETE)
-        {
-            snprintf(label, sizeof(label), MENU_STRINGS[STRING_FILE_MANAGER_IGNORED],
-                (unsigned long)httpWorkspace.ignored);
-            ptr = menuInsertSetting(action, index, ptr, label, 0);
-        }
-
-        // Display the file
-        *ptr++ = CHAR_BORDER;
-        ptr = menuInsertExpandedFile(action, ICON_TYPE_NONE, index, ptr, httpWorkspace.tree.path);
-        if (fileManagerState.message)
-        {
-            ptr = menuInsertSetting(action, index, ptr, fileManagerState.message, 0);
-        }
-    } else if (menuCurrent == MENU_TYPE_FILE_DELETE)
+        case MENU_TYPE_FILE_PROGRESS :
+            ptr = menuStorageProgressMenu(ptr, finished);
+            break;
+        case MENU_TYPE_CREATE_MEDIA :
+            ptr = menuStorageCreateMediaMenu(ptr);
+            break;
+        case MENU_TYPE_FILE_DELETE :
+            ptr = menuStorageDeleteMenu(ptr);
+            break;
+        default :
+            if (fileManagerState.pending != FILE_NONE)
+            {
+                ptr = menuStoragePasteMenu(ptr);
+            } else {
+                ptr = menuStorageActionsMenu(ptr);
+            }
+            break;
+    }
+    if (fileManagerState.message && !progress)
     {
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CONFIRM_DELETE, ptr,
-            MENU_STRINGS[STRING_FILE_MANAGER_CONFIRM_DELETE], 0);
-    } else if (fileManagerState.pending != FILE_NONE)
-    {
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_PASTE, ptr,
-            (fileManagerState.pending == FILE_COPY) ?
-                MENU_STRINGS[STRING_FILE_MANAGER_COPY_HERE] :
-                MENU_STRINGS[STRING_FILE_MANAGER_MOVE_HERE], 0);
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_OVERWRITE, ptr,
-            MENU_STRINGS[STRING_FILE_MANAGER_OVERWRITE], fileManagerState.overwrite);
-        *ptr++ = CHAR_BORDER;
-        ptr = menuInsertExpandedFile(MENU_ACTION_SETTING, ICON_TYPE_NONE,
-            SETTING_ACTION_NO_OP, ptr, httpURLPath);
-    } else {
-        FsFile selection = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
-        bool directory = selection.isDirectory();
-        selection.close();
-        if (strcmp(menuBrowserPath, "/") != 0)
-        {
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY, ptr,
-                MENU_STRINGS[STRING_FILE_MANAGER_COPY], 0);
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE, ptr,
-                MENU_STRINGS[STRING_FILE_MANAGER_MOVE], 0);
-        }
-        if (directory)
-        {
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY_CONTENTS, ptr,
-                MENU_STRINGS[STRING_FILE_MANAGER_COPY_CONTENTS], 0);
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE_CONTENTS, ptr,
-                MENU_STRINGS[STRING_FILE_MANAGER_MOVE_CONTENTS], 0);
-        }
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_OVERWRITE, ptr,
-            MENU_STRINGS[STRING_FILE_MANAGER_OVERWRITE], fileManagerState.overwrite);
-        if (strcmp(menuBrowserPath, "/") != 0)
-        {
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_DELETE, ptr,
-                MENU_STRINGS[STRING_FILE_MANAGER_DELETE], 0);
-        }
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+            fileManagerState.message, 0);
     }
     return ptr;
+}
+
+FLASHMEM __attribute__((noinline)) char* menuStorageInputMenu(char* ptr)
+{
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_INPUT_CANCEL, ptr,
+        MENU_STRINGS[fileManagerState.inputFileName ? STRING_ENTER_FILE_NAME :
+            STRING_ENTER_VOLUME_NAME], 0);
+    // The ROM plots its editable row from MEM_INPUT, leaving the prompt intact.
+    ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_INPUT_DONE, ptr, "", 0);
+    ptr = menuInsertSpacer(ptr);
+    ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+        MENU_STRINGS[STRING_TEXT_INPUT_HELP], 0);
+    if (fileManagerState.message)
+    {
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+            fileManagerState.message, 0);
+    }
+    return ptr;
+}
+
+FLASHMEM void menuStorageInputBegin(bool fileName)
+{
+    fileManagerState.inputFileName = fileName;
+    menuTxtPtr[MEM_INPUT] = CHAR_BORDER;
+    menuTxtPtr[MEM_INPUT + 1] = '|';
+    menuTxtPtr[MEM_INPUT + 2] = 0;
+    menuTxtPtr[MEM_INPUT_LEN] = 0;
+    menuTxtPtr[MEM_INPUT_MAX] = (fileName ? ROM_NAME_LEN :
+        (fileManagerState.mediaType == FM_CREATE_MDR ? 10 : 11));
+    menuTxtPtr[MEM_INPUT_KIND] = fileName;
+    menuCurrent = MENU_TYPE_TEXT_INPUT;
+}
+
+// Match Interface 1's end-around-carry checksum, where FF represents zero.
+FLASHMEM uint8_t menuMediaChecksum(const uint8_t* data, size_t length)
+{
+    uint32_t sum = 0;
+    for (size_t index = 0; index < length; ++index)
+    {
+        sum += data[index];
+    }
+    return sum % 255;
+}
+
+FLASHMEM __attribute__((noinline)) bool menuCreateMicrodriveImage(FsFile& file, const char* volume)
+{
+    uint8_t* sector = httpPacketBuffer;
+    memset(sector, 0, 543);
+    sector[0] = 1;
+    memset(sector + 4, ' ', 10);
+    memcpy(sector + 4, volume, strlen(volume));
+    // Free records retain the FORMAT test pattern and valid record checksums.
+    sector[15] = 2;
+    sector[29] = menuMediaChecksum(sector + 15, 14);
+    memset(sector + 30, 0xFC, 512);
+    sector[542] = menuMediaChecksum(sector + 30, 512);
+    bool success = true;
+    for (unsigned number = 254; success && (number > 0); --number)
+    {
+        sector[1] = number;
+        sector[14] = menuMediaChecksum(sector, 14);
+        success = (file.write(sector, 543) == 543);
+#ifdef HDMI_CDC_OUTPUT
+        hdmiSubLoop();
+#endif
+    }
+    if (success)
+    {
+        sector[0] = 0; // Leave the new cartridge writable.
+        success = (file.write(sector, 1) == 1);
+    }
+    return success;
+}
+
+FLASHMEM __attribute__((noinline)) bool menuCreateFloppyImage(FsFile& file, const char* volume, bool large)
+{
+    const uint8_t cylinders = (large ? 80 : 40);
+    const uint8_t heads = (large ? 2 : 1);
+    uint8_t* buffer = httpPacketBuffer;
+    memset(buffer, 0, 256);
+    memcpy(buffer, "MV - CPCEMU Disk-File\r\nDisk-Info\r\n", 34);
+    memset(buffer + 34, ' ', 14);
+    memcpy(buffer + 34, "ZXTeensyIF1", 11);
+    buffer[48] = cylinders;
+    buffer[49] = heads;
+    buffer[50] = 0;
+    buffer[51] = 19; // 256-byte track header followed by nine 512-byte sectors.
+    bool success = (file.write(buffer, 256) == 256);
+    for (uint8_t cylinder = 0; success && (cylinder < cylinders); ++cylinder)
+    {
+        for (uint8_t head = 0; success && (head < heads); ++head)
+        {
+            memset(buffer, 0, 256);
+            memcpy(buffer, "Track-Info\r\n", 12);
+            buffer[16] = cylinder;
+            buffer[17] = head;
+            buffer[20] = 2;
+            buffer[21] = 9;
+            buffer[22] = 82;
+            buffer[23] = 0xE5;
+            for (uint8_t sector = 0; sector < 9; ++sector)
+            {
+                uint8_t* descriptor = buffer + 24 + sector * 8;
+                descriptor[0] = cylinder;
+                descriptor[1] = head;
+                descriptor[2] = sector + 1;
+                descriptor[3] = 2;
+            }
+            success = (file.write(buffer, 256) == 256);
+            for (uint8_t sector = 0; success && (sector < 9); ++sector)
+            {
+                memset(buffer, 0xE5, 512);
+                if ((cylinder == 0) && (head == 0) && (sector == 0))
+                {
+                    // Describe a non-bootable +3/PCW data disk, as in CPM/make_floppy.py.
+                    const uint8_t specification[] = { (uint8_t)(large ? 3 : 0),
+                        (uint8_t)(large ? 129 : 0), cylinders, 9, 2, 1,
+                        (uint8_t)(large ? 4 : 3), (uint8_t)(large ? 4 : 2), 42, 82 };
+                    memset(buffer, 0, 16);
+                    memcpy(buffer, specification, sizeof(specification));
+                    uint8_t sum = 0;
+                    for (size_t index = 0; index < 512; ++index)
+                    {
+                        sum += buffer[index];
+                    }
+                    buffer[15] = 0 - sum;
+                } else if ((cylinder * heads + head == 1) && (sector == 0))
+                {
+                    // Store the CP/M Plus volume label in the first directory entry.
+                    memset(buffer, 0, 32);
+                    buffer[0] = 0x20;
+                    memset(buffer + 1, ' ', 11);
+                    for (size_t index = 0; volume[index]; ++index)
+                    {
+                        buffer[index + 1] = toupper(volume[index]);
+                    }
+                    buffer[12] = 1;
+                }
+                success = (file.write(buffer, 512) == 512);
+#ifdef HDMI_CDC_OUTPUT
+                hdmiSubLoop();
+#endif
+            }
+        }
+    }
+    return success;
+}
+
+FLASHMEM bool menuMediaNameValid(const char* name, size_t maximum, bool fileName)
+{
+    size_t length = strnlen(name, maximum + 1);
+    bool valid = ((length > 0) && (length <= maximum));
+    for (size_t index = 0; valid && (index < length); ++index)
+    {
+        char value = name[index];
+        valid = (((value >= 'a') && (value <= 'z')) ||
+            ((value >= 'A') && (value <= 'Z')) || ((value >= '0') && (value <= '9')) ||
+            (value == ' ') || (value == '-') || (value == '_') || (fileName && (value == '.')));
+    }
+    return (valid && (name[0] != ' ') && (name[0] != '.') &&
+        (name[length - 1] != ' ') && (name[length - 1] != '.'));
+}
+
+FLASHMEM __attribute__((noinline)) void menuCreateMedia()
+{
+    file_manager_state_t& state = fileManagerState;
+    const char* name = menuTxtPtr + MEM_INPUT + 1;
+    const char* extension = (state.mediaType == FM_CREATE_TAP ? ".tap" :
+        (state.mediaType == FM_CREATE_MDR ? ".mdr" : ".dsk"));
+    const char* suffix = strrchr(name, '.');
+    int length = snprintf(httpURLPath, MAX_PATH, "%s%s%s%s", menuBrowserPath,
+        strcmp(menuBrowserPath, "/") ? "/" : "", name,
+        (suffix && !stricmp(suffix, extension) ? "" : extension));
+    state.message = MENU_STRINGS[STRING_FILE_MANAGER_INVALID_PATH];
+    if (!state.usb && (length > 0) && (length < MAX_PATH) && httpPathIsCanonical(httpURLPath))
+    {
+        state.message = MENU_STRINGS[STRING_FILE_MANAGER_DISCONNECTED];
+        if (menuStorageReady(false))
+        {
+            FsFile directory = SD.sdfs.open(menuBrowserPath, O_RDONLY);
+            bool validDirectory = directory.isDirectory();
+            directory.close();
+            state.message = MENU_STRINGS[STRING_FILE_MANAGER_INVALID_PATH];
+            if (validDirectory)
+            {
+                state.message = MENU_STRINGS[STRING_FILE_MANAGER_EXISTS];
+                if (!SD.sdfs.exists(httpURLPath))
+                {
+                    state.message = MENU_STRINGS[STRING_MEDIA_FAILED];
+                    // Exclusive creation also protects against a file appearing after the check.
+                    FsFile file = SD.sdfs.open(httpURLPath, O_WRONLY | O_CREAT | O_EXCL);
+                    if (file)
+                    {
+                        // Leave a new TAP empty so recordings can append their own blocks.
+                        bool success = (state.mediaType == FM_CREATE_TAP);
+                        if (state.mediaType == FM_CREATE_MDR)
+                        {
+                            success = menuCreateMicrodriveImage(file, state.volumeName);
+                        } else if ((state.mediaType == FM_CREATE_FDD_180) ||
+                            (state.mediaType == FM_CREATE_FDD_720))
+                        {
+                            success = menuCreateFloppyImage(file, state.volumeName,
+                                state.mediaType == FM_CREATE_FDD_720);
+                        }
+                        success = file.sync() && success;
+                        file.close();
+                        if (success)
+                        {
+                            state.message = MENU_STRINGS[STRING_MEDIA_CREATED];
+                        } else {
+                            SD.sdfs.remove(httpURLPath);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    menuResetBrowserPage();
+    menuCurrent = MENU_TYPE_FILE_ACTIONS;
+}
+
+FLASHMEM __attribute__((noinline)) void menuStorageRename()
+{
+    file_manager_state_t& state = fileManagerState;
+    const char* name = menuTxtPtr + MEM_INPUT + 1;
+    const char* separator = strrchr(menuBrowserPath, '/');
+    size_t parentLength = (separator ? separator - menuBrowserPath : 0);
+    int length = snprintf(httpURLPath, MAX_PATH, "%.*s/%s",
+        (int)parentLength, menuBrowserPath, name);
+    state.message = MENU_STRINGS[STRING_FILE_MANAGER_INVALID_PATH];
+    if ((state.pending == FILE_NONE) && menuMediaNameValid(name, ROM_NAME_LEN, true) &&
+        separator && (separator[1] != 0) && (length > 0) && (length < MAX_PATH) &&
+        httpPathIsCanonical(menuBrowserPath) && httpPathIsCanonical(httpURLPath))
+    {
+        state.message = MENU_STRINGS[STRING_FILE_MANAGER_DISCONNECTED];
+        if (menuStorageReady(state.usb) && (!state.usb || (state.sourceGeneration == usbFsGeneration)))
+        {
+            FsVolume* volume = menuStorageVolume();
+            FsFile selection = volume->open(menuBrowserPath, O_RDONLY);
+            bool file = (selection && !selection.isDirectory());
+            // Release the old directory entry before the filesystem renames it.
+            selection.close();
+            state.message = MENU_STRINGS[STRING_FILE_MANAGER_RENAME_FAILED];
+            if (file)
+            {
+                if (strcmp(menuBrowserPath, httpURLPath) == 0)
+                {
+                    state.message = MENU_STRINGS[STRING_FILE_MANAGER_RENAMED];
+                } else {
+                    state.message = MENU_STRINGS[STRING_FILE_MANAGER_EXISTS];
+                    if (!volume->exists(httpURLPath))
+                    {
+                        state.message = MENU_STRINGS[STRING_FILE_MANAGER_RENAME_FAILED];
+                        if (volume->rename(menuBrowserPath, httpURLPath))
+                        {
+                            strcpy(menuBrowserPath, httpURLPath);
+                            state.message = MENU_STRINGS[STRING_FILE_MANAGER_RENAMED];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    menuResetBrowserPage();
+    menuCurrent = MENU_TYPE_FILE_ACTIONS;
 }
 
 FLASHMEM __attribute__((noinline)) void menuStorageStart(bool remove)
@@ -240,6 +566,63 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
         case FM_CURRENT :
             menuCurrent = MENU_TYPE_FILE_ACTIONS;
             break;
+        case FM_CREATE_MEDIA :
+            if (!state.usb && (state.pending == FILE_NONE))
+            {
+                menuCurrent = MENU_TYPE_CREATE_MEDIA;
+            }
+            break;
+        case FM_CREATE_MDR :
+        case FM_CREATE_FDD_180 :
+        case FM_CREATE_FDD_720 :
+        case FM_CREATE_TAP :
+            if (!state.usb && (state.pending == FILE_NONE))
+            {
+                state.mediaType = action;
+                state.inputAction = FM_CREATE_MEDIA;
+                menuStorageInputBegin(action == FM_CREATE_TAP);
+            }
+            break;
+        case FM_RENAME :
+            if ((state.pending == FILE_NONE) && menuStorageReady(state.usb))
+            {
+                FsFile selection = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
+                bool file = (selection && !selection.isDirectory());
+                selection.close();
+                if (file)
+                {
+                    state.inputAction = FM_RENAME;
+                    state.sourceGeneration = usbFsGeneration;
+                    menuStorageInputBegin(true);
+                }
+            }
+            break;
+        case FM_INPUT_CANCEL :
+            menuCurrent = (state.inputAction == FM_RENAME ? MENU_TYPE_FILE_ACTIONS : MENU_TYPE_CREATE_MEDIA);
+            break;
+        case FM_INPUT_DONE :
+        {
+            const char* name = menuTxtPtr + MEM_INPUT + 1;
+            if (menuMediaNameValid(name, menuTxtPtr[MEM_INPUT_MAX], state.inputFileName))
+            {
+                if (state.inputFileName)
+                {
+                    if (state.inputAction == FM_RENAME)
+                    {
+                        menuStorageRename();
+                    } else {
+                        menuCreateMedia();
+                    }
+                } else {
+                    strcpy(state.volumeName, name);
+                    menuStorageInputBegin(true);
+                }
+            } else {
+                state.message = MENU_STRINGS[STRING_MEDIA_INVALID_NAME];
+                menuStorageInputBegin(state.inputFileName);
+            }
+            break;
+        }
         case FM_COPY :
         case FM_MOVE :
         case FM_COPY_CONTENTS :
@@ -268,7 +651,7 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
             menuStorageStart(false);
             break;
         case FM_BACK :
-            if (menuCurrent == MENU_TYPE_FILE_DELETE)
+            if ((menuCurrent == MENU_TYPE_FILE_DELETE) || (menuCurrent == MENU_TYPE_CREATE_MEDIA))
             {
                 menuCurrent = MENU_TYPE_FILE_ACTIONS;
             } else {
@@ -329,7 +712,10 @@ void menuStorageOnTick()
                 menuResetBrowserPage();
                 menuCurrent = MENU_TYPE_BROWSER;
             }
-            menuRedraw = true;
+            if (menuCurrent != MENU_TYPE_TEXT_INPUT)
+            {
+                menuRedraw = true;
+            }
         }
 #ifdef HDMI_CDC_OUTPUT
         // Drain captured video between storage steps, once filesystem work is complete.

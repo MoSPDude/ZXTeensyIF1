@@ -1228,7 +1228,10 @@ FLASHMEM __attribute__((noinline)) bool TzxPlayerZXTeensy::begin(char* fileName,
             length = 0;
         }
     }
-    if (length > 0)
+    // Keep a blank TAP selected so the recorder can append its first SAVE.
+    const char* extension = (fileName ? strrchr(fileName, '.') : 0);
+    bool emptyTap = (tapeFile && extension && (stricmp(extension, ".tap") == 0));
+    if ((length > 0) || emptyTap)
     {
         // Store and load the tape buffer
         tapePosition = 0;
@@ -1256,7 +1259,7 @@ FLASHMEM __attribute__((noinline)) bool TzxPlayerZXTeensy::begin(char* fileName,
         }
 
         // Determine if TZX or TAP file
-        if (memcmp((void*)tapeBuffer, "ZXTape!", 7) == 0)
+        if ((length >= 7) && (memcmp((void*)tapeBuffer, "ZXTape!", 7) == 0))
         {
             tapePosition = 0x0A;
             isTzxTapeFile = true;

@@ -30,6 +30,11 @@ MEM_TXT     EQU MEM_ORG + 0x3FFB  ; text start
 MEM_POS     EQU MEM_ORG + 0x3FFD  ; cursor row
 MEM_ROM     EQU MEM_ORG + 0x3FFE  ; selected ROM
 MEM_PAGE    EQU MEM_ORG + 0x3FFF  ; which page
+; Shared text editor state; keep in sync with Menu.ino.
+MEM_INPUT   EQU MEM_ORG + 0x3F80  ; border, up to 32 characters, cursor and NUL
+MEM_INPUT_MAX EQU MEM_ORG + 0x3FE0
+MEM_INPUT_KIND EQU MEM_ORG + 0x3FE1 ; 0=volume name, 1=SD filename
+MEM_INPUT_LEN EQU MEM_ORG + 0x3FE2
 
 MEM_SCR2    EQU MEM_ORG + 0x2500 ; screen backup
 MEM_PREVIEW_BORDER EQU MEM_ORG + 0x3B00 ; border follows preview SCR on page 2
@@ -385,6 +390,9 @@ _teensyAction:
 ; confirm or collapse an expanded browser filename
     cp 9
     jp z, _browserExpand
+; edit a name in the shared text buffer
+    cp 10
+    jp z, _textInput
 ; otherwise, menu redraw
 _menuRedraw:
     ld a,(_maxroms+1)
@@ -414,6 +422,236 @@ _clickLoop:
     out (0xfe),a
     ld a,e          ; restore a
     ret
+
+; ------------------------------------------+----------------------------------
+; Text entry keeps the prompt visible while editing the shared input row.
+; ENTER completes; CAPS SHIFT+0 deletes; CAPS SHIFT+SPACE cancels.
+; ------------------------------------------+----------------------------------
+_textInput:
+    xor a
+    ld (MEM_ROM),a
+    ld (MEM_POS),a
+    ld a,1
+    ld (MEM_PAGE),a
+    call _drawMenu
+    call _textInputDraw
+_textInputRelease:
+    call _textGetKey
+    or a
+    jr nz,_textInputRelease
+    ld (MEM_KEYL),a
+_textInputWait:
+    halt
+    call _textGetKey
+    or a
+    jr nz,_textInputKey
+    ld (MEM_KEYL),a
+    in a,(0xEB)
+    or a
+    jp nz,_teensyMenuAction
+    jr _textInputWait
+_textInputKey:
+    ld b,a
+    ld a,(MEM_KEYL)
+    cp b
+    jr nz,_textInputNewKey
+    ld a,(MEM_KEYR)
+    dec a
+    ld (MEM_KEYR),a
+    jr nz,_textInputWait
+    ld a,5
+    jr _textInputRepeat
+_textInputNewKey:
+    ld a,b
+    ld (MEM_KEYL),a
+    ld a,35
+_textInputRepeat:
+    ld (MEM_KEYR),a
+    ld a,b
+    call _keyClicker
+    cp 27
+    jp z,_textInputCancel
+    cp 13
+    jp z,_textInputDone
+    cp 8
+    jr z,_textInputDelete
+    ld b,a
+    cp ' '
+    jr z,_textInputAppend
+    cp '-'
+    jr z,_textInputAppend
+    cp '_'
+    jr z,_textInputAppend
+    cp '.'
+    jr nz,_textInputAlphanumeric
+    ld a,(MEM_INPUT_KIND)
+    or a
+    jr nz,_textInputAppend
+    jr _textInputWait
+_textInputAlphanumeric:
+    cp '0'
+    jr c,_textInputWait
+    cp '9'+1
+    jr c,_textInputAppend
+    and 0xDF
+    cp 'A'
+    jr c,_textInputWait
+    cp 'Z'+1
+    jr nc,_textInputWait
+_textInputAppend:
+    ld a,(MEM_INPUT_LEN)
+    ld hl,MEM_INPUT_MAX
+    cp (hl)
+    jr nc,_textInputWait
+    call _textInputPointer
+    ld (hl),b
+    ld a,(MEM_INPUT_LEN)
+    inc a
+    ld (MEM_INPUT_LEN),a
+    inc hl
+    jr _textInputCursor
+_textInputDelete:
+    ld a,(MEM_INPUT_LEN)
+    or a
+    jp z,_textInputWait
+    dec a
+    ld (MEM_INPUT_LEN),a
+    call _textInputPointer
+_textInputCursor:
+    ld (hl),'|'
+    inc hl
+    ld (hl),0
+    call _textInputDraw
+    jp _textInputWait
+_textInputPointer:
+    ld l,a
+    ld h,0
+    ld de,MEM_INPUT+1
+    add hl,de
+    ret
+_textInputDone:
+    ld a,(MEM_INPUT_LEN)
+    or a
+    jp z,_textInputWait
+    call _textInputPointer
+    ld (hl),0
+    ld a,1
+    jr _textInputSend
+_textInputCancel:
+    xor a
+_textInputSend:
+    push af
+    ld hl,_compressedBlank
+    call _decompressScr
+    pop af
+    out (0xEB),a
+    ld b,0
+    jp _waitForTeensy
+
+_textInputDraw:
+    ; Clear only the editable row, removing deleted text and the previous cursor.
+    ld hl,MEM_SCR+64
+    ld b,8
+_textInputClearRow:
+    push bc
+    ld b,32
+    xor a
+_textInputClearPixels:
+    ld (hl),a
+    inc l
+    djnz _textInputClearPixels
+    ld l,64
+    inc h
+    pop bc
+    djnz _textInputClearRow
+    ld de,MEM_SCR+64
+    exx
+    ld de,MEM_INPUT
+    call _pltText
+    exx
+    ret
+
+; Decode the Spectrum matrix without depending on the BASIC ROM or sysvars.
+_textGetKey:
+    ld d,0
+    ld a,0xFE
+    in a,(0xFE)
+    bit 0,a
+    jr nz,_textKeySymbol
+    set 0,d
+_textKeySymbol:
+    ld a,0x7F
+    in a,(0xFE)
+    bit 1,a
+    jr nz,_textKeyScan
+    set 1,d
+_textKeyScan:
+    ld hl,_textKeys
+    ld bc,0xFEFE
+_textKeyRow:
+    in a,(c)
+    cpl
+    and 31
+    ld e,a
+    ld a,b
+    cp 0xFE
+    jr nz,_textKeyLastRow
+    res 0,e
+_textKeyLastRow:
+    cp 0x7F
+    jr nz,_textKeyBits
+    res 1,e
+_textKeyBits:
+    ld a,e
+    ld e,5
+_textKeyBit:
+    srl a
+    jr c,_textKeyFound
+    inc hl
+    dec e
+    jr nz,_textKeyBit
+    rlc b
+    jr c,_textKeyRow
+_textNoKey:
+    xor a
+    ret
+_textKeyFound:
+    bit 1,d
+    jr z,_textKeyCaps
+    ld de,40
+    add hl,de
+    ld a,(hl)
+    ret
+_textKeyCaps:
+    ld a,(hl)
+    bit 0,d
+    ret z
+    cp '0'
+    jr z,_textKeyDelete
+    cp ' '
+    jr z,_textKeyCancel
+    cp 'a'
+    jr c,_textNoKey
+    cp 'z'+1
+    jr nc,_textNoKey
+    sub 32
+    ret
+_textKeyDelete:
+    ld a,8
+    ret
+_textKeyCancel:
+    ld a,27
+    ret
+_textKeys:
+    defb 0,'z','x','c','v', 'a','s','d','f','g'
+    defb 'q','w','e','r','t', '1','2','3','4','5'
+    defb '0','9','8','7','6', 'p','o','i','u','y'
+    defb 13,'l','k','j','h', ' ',0,'m','n','b'
+    ; Symbol shift keys; the editor accepts only legal name characters.
+    defb 0,':',0,'?','/', 0,0,0,0,0
+    defb 0,0,0,'<','>', '!','@','#','$','%'
+    defb '_',')','(',39,'&', 34,';',0,0,0
+    defb 13,'=','+','-','^', ' ',0,'.',',','*'
 
 ; ------------------------------------------+----------------------------------
 ; Saved-state preview. Scratch page 2 contains a 6912-byte SCR followed by
@@ -1193,6 +1431,7 @@ _nmiMenuExitDI :
     ; page out with interrupts disabled
     jp (_nmiMenuPageOut + 1)
 _codeend:
+    ASSERT $ <= MEM_TXTHDR
 
     org MEM_TXTHDR
     defb 0
