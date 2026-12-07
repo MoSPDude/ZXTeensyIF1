@@ -623,6 +623,8 @@ volatile bool menuSelected = false;
 volatile bool menuRedraw = false;
 volatile bool menuTriggerNMI = false;
 volatile bool menuTriggerExitNMI = false;
+volatile bool menuBootstrap = false;
+volatile bool menuDisable128k = false;
 volatile uint8_t menuSelectedIndex = 0;
 RingBuffer<MENU_BUFFER_SIZE> menuBuffer;
 volatile DMAMEM uint8_t menuRamArray[MENU_PAGE_COUNT][RAM_PAGE_SIZE] __attribute__((aligned(16)));
@@ -3159,6 +3161,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
 
     // Reset the menu and ZXC3 buffer
     menuRedraw = false;
+    menuBootstrap = false;
     menuBuffer.clear();
     zxC3EraseBuffer.clear();
 
@@ -3333,6 +3336,12 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
             }
         }
 
+        // Disable 128K paging via bootstrap, when enabled
+        if (menuDisable128k)
+        {
+            menuExitDisable128k();
+        }
+
         // If USB mouse/gamepad is present, then enable the USB host
         if (usbPresent && !usbEnabled)
         {
@@ -3385,6 +3394,12 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
         }
     }
 #endif
+
+    // Leave reset via a bootstrap in Menu RAM
+    if (menuBootstrap)
+    {
+        PAGE_IN_ROM(ROM_MENU);
+    }
 
     // Enable the soft ROM, if present
     if ((romArrayPresent != 0) || divMmcState.allRamActive)
@@ -3740,7 +3755,7 @@ FASTRUN void loop()
         }
 
         // Re-generate and re-draw the menu, when requested
-        if (!isStateOperationActive() && menuRedraw)
+        if (!isStateOperationActive() && !menuBootstrap && menuRedraw)
         {
             menuRedraw = false;
             if (IS_ROM_PAGED(ROM_MENU) && !nmiPending)
@@ -4343,7 +4358,12 @@ inline void updateRomPtr(bool pageNow)
                 }
                 break;
             case ROM_MENU :
-                romPtr = romArray[ROM_PAGE_MENU];
+                if (menuBootstrap)
+                {
+                    romPtr = menuRamArray[2];
+                } else {
+                    romPtr = romArray[ROM_PAGE_MENU];
+                }
                 break;
             default :
                 // 16KB ROMs are two ROM pages
@@ -5107,17 +5127,18 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
             {
                 bool isPort7F = ((gpioSix & A14_PIN_BITMASK) != 0x0);
                 bool mappingChanged = false;
+                bool captureBankM = (!IS_ROM_PAGED(ROM_MENU) || menuBootstrap);
                 if (!rom1Present)
                 {
                     // Record 0x7ffd write access for Internal ROMs
-                    if (!IS_ROM_PAGED(ROM_MENU))
+                    if (captureBankM)
                     {
                         spectrumBankM = data;
                     }
                 } else if (!rom23Present || isPort7F)
                 {
                     // Detect 0x7ffd write access for 128k ROMs
-                    if (!IS_ROM_PAGED(ROM_MENU))
+                    if (captureBankM)
                     {
                         spectrumBankM = data;
                     }
@@ -5139,7 +5160,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                 {
                     if (divMmcState.allRamEnabled &&
                         !divMmcState.bankRom01Locked &&
-                        !IS_ROM_PAGED(ROM_MENU))
+                        captureBankM)
                     {
                         // Detect 0x7ffd write access for DivMMC AllRAM
                         divMmcState.bankRom01 = ((data & 0x10) != 0);
@@ -5168,7 +5189,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                 } else if ((gpioSix & A12_PIN_BITMASK) != 0x0)
                 {
                     // Detect 0x1ffd write access for +3 ROMs
-                    if (!IS_ROM_PAGED(ROM_MENU))
+                    if (captureBankM)
                     {
                         if (divMmcState.allRamEnabled)
                         {
@@ -5903,6 +5924,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 {
                     PAGE_OUT_ROM(ROM_MENU);
                     updateRomIndex(false);
+                    menuBootstrap = false;
 
                     // Trigger NMI directly for given target
                     if (nmiRomTarget != ROM_ROM0)

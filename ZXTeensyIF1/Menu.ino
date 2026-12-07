@@ -97,6 +97,7 @@ typedef enum {
     SETTING_ACTION_NO_OP,
     SETTING_ACTION_TOGGLE_MENU,
     SETTING_ACTION_TOGGLE_MENU_IN_GAME,
+    SETTING_ACTION_TOGGLE_DISABLE_128K,
     SETTING_ACTION_TOGGLE_DIVMMC,
     SETTING_ACTION_TOGGLE_DIVMMC_RAM,
     SETTING_ACTION_TOGGLE_DIVMMC_ALLRAM,
@@ -2166,6 +2167,11 @@ char* menuGenerateSettings(char* ptr)
         ptr, MENU_STRINGS[STRING_BOOT_MENU], bootIntoMenu);
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_MENU_IN_GAME,
         ptr, MENU_STRINGS[STRING_ENABLE_MENU_IN_GAME], menuEnableInGame);
+    if (menuMachineIs128k())
+    {
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DISABLE_128K,
+            ptr, MENU_STRINGS[STRING_DISABLE_128K], menuDisable128k);
+    }
 #ifdef HDMI_CDC_OUTPUT
     if (hdmiCdcConnected)
     {
@@ -2811,6 +2817,10 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                     break;
                 case SETTING_ACTION_TOGGLE_MENU_IN_GAME :
                     menuEnableInGame = !menuEnableInGame;
+                    menuConfigChanged = true;
+                    break;
+                case SETTING_ACTION_TOGGLE_DISABLE_128K :
+                    menuDisable128k = !menuDisable128k;
                     menuConfigChanged = true;
                     break;
                 case SETTING_ACTION_TOGGLE_DIVMMC :
@@ -3855,6 +3865,25 @@ void menuInGameExitDisable128k()
     menuRamArray[1][MEM_BANK1] |= 0x20;
 }
 
+void menuExitDisable128k()
+{
+    // Keep the RST stack writes in Spectrum RAM when handing off to a cartridge.
+    // NOTE: Writes in 0x3FC0-0x3FFF can page out and lock a ZXC2 cartridge.
+    // DI, LD BC,0x7FFD, LD A,0x20, OUT (C),A
+    // LD SP,0xFFFF, JP 0x003B, then NOPs, RST 0x00 at 0x003B
+    static const uint8_t PROGMEM BOOTSTRAP[] = {
+        0xF3, 0x01, 0xFD, 0x7F, 0x3E, 0x20, 0xED, 0x79,
+        0x31, 0xFF, 0xFF, 0xC3, 0x3B, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xC7 };
+    memcpy((void*)menuRamArray[2], (void*)BOOTSTRAP, sizeof(BOOTSTRAP));
+    menuBootstrap = true;
+}
+
 FLASHMEM void menuClearConfiguration()
 {
     stateActiveSlot = -1;
@@ -3882,6 +3911,7 @@ FLASHMEM void menuClearConfiguration()
     lprintPresent = false;
     bootIntoMenu = true;
     menuEnableInGame = true;
+    menuDisable128k = false;
 #ifdef HDMI_CDC_OUTPUT
     hdmiCdcTimexEnabled = true;
 #endif
@@ -4017,6 +4047,10 @@ FLASHMEM __attribute__((noinline)) void menuLoadConfiguration(const char* cfgCfg
                     } else if (strncmp("menuEnableInGame = ", cfgPtr, 19) == 0)
                     {
                         menuEnableInGame = ((cfgPtr[19] == '1') ? true : false);
+                        ++count;
+                    } else if (strncmp("menuDisable128k = ", cfgPtr, 18) == 0)
+                    {
+                        menuDisable128k = ((cfgPtr[18] == '1') ? true : false);
                         ++count;
                     } else if (strncmp("mf128Present = ", cfgPtr, 15) == 0)
                     {
@@ -4180,6 +4214,7 @@ FLASHMEM __attribute__((noinline)) void menuSaveConfiguration()
             cfgFile.printf("lprintPresent = %0d\n", lprintPresent);
             cfgFile.printf("bootIntoMenu = %0d\n", bootIntoMenu);
             cfgFile.printf("menuEnableInGame = %0d\n", menuEnableInGame);
+            cfgFile.printf("menuDisable128k = %0d\n", menuDisable128k);
 #ifdef HDMI_CDC_OUTPUT
             cfgFile.printf("hdmiCdcTimexEnabled = %0d\n", hdmiCdcTimexEnabled);
 #endif
