@@ -3337,7 +3337,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
         }
 
         // Disable 128K paging via bootstrap, when enabled
-        if (menuDisable128k)
+        if (menuDisable128k && !isDeviceDisabled)
         {
             menuExitDisable128k();
         }
@@ -3402,7 +3402,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     }
 
     // Enable the soft ROM, if present
-    if ((romArrayPresent != 0) || divMmcState.allRamActive)
+    if ((romArrayPresent != 0) || divMmcState.allRamActive || menuBootstrap)
     {
         updateRomIndex(true);
         setState(STATE_ROM_ENABLE);
@@ -4330,7 +4330,9 @@ void updateMldSlotPtr(uint8_t slot)
 inline void updateRomPtr(bool pageNow)
 {
     // Enable soft ROM when page is present
+    // NOTE: The bootstrap supplies its own code in RAM, independently of MENU.ROM.
     if (((romArrayPresent & romArraySelected) != 0) ||
+        ((romSelected == ROM_MENU) && menuBootstrap) ||
         ((romSelected == ROM_DIVMMC) && divMmcState.allRamActive))
     {
         switch (romSelected)
@@ -5125,13 +5127,13 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
             // Perform I/O 0bXXXXXX0X (0x1ffd, 0x3ffd or 0x7ffd) write access
             if ((gpioSix & A15_PIN_BITMASK) == 0x00000000)
             {
-                bool isPort7F = ((gpioSix & A14_PIN_BITMASK) != 0x0);
                 bool mappingChanged = false;
+                bool isPort7F = ((gpioSix & A14_PIN_BITMASK) != 0x0);
                 bool captureBankM = (!IS_ROM_PAGED(ROM_MENU) || menuBootstrap);
                 if (!rom1Present)
                 {
                     // Record 0x7ffd write access for Internal ROMs
-                    if (captureBankM)
+                    if (captureBankM && ((spectrumBankM & 0x20) == 0))
                     {
                         spectrumBankM = data;
                     }
