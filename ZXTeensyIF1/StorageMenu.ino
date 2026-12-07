@@ -160,23 +160,18 @@ FLASHMEM __attribute__((noinline)) char* menuStorageActionsMenu(char* ptr)
     selection.close();
     if (strcmp(menuBrowserPath, "/") != 0)
     {
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY, ptr,
-            MENU_STRINGS[STRING_FILE_MANAGER_COPY], 0);
-        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE, ptr,
-            MENU_STRINGS[STRING_FILE_MANAGER_MOVE], 0);
         if (file)
         {
             ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_RENAME, ptr,
                 MENU_STRINGS[STRING_FILE_MANAGER_RENAME], 0);
         }
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_COPY], 0);
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE, ptr,
+            MENU_STRINGS[STRING_FILE_MANAGER_MOVE], 0);
     }
     if (directory)
     {
-        if (!fileManagerState.usb)
-        {
-            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_MEDIA, ptr,
-                MENU_STRINGS[STRING_CREATE_MEDIA], 0);
-        }
         ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY_CONTENTS, ptr,
             MENU_STRINGS[STRING_FILE_MANAGER_COPY_CONTENTS], 0);
         ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE_CONTENTS, ptr,
@@ -188,6 +183,11 @@ FLASHMEM __attribute__((noinline)) char* menuStorageActionsMenu(char* ptr)
     {
         ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_DELETE, ptr,
             MENU_STRINGS[STRING_FILE_MANAGER_DELETE], 0);
+    }
+    if (directory && !fileManagerState.usb)
+    {
+        ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_CREATE_MEDIA, ptr,
+            MENU_STRINGS[STRING_CREATE_MEDIA], 0);
     }
     return ptr;
 }
@@ -277,11 +277,8 @@ FLASHMEM __attribute__((noinline)) bool menuCreateMicrodriveImage(FsFile& file, 
     sector[0] = 1;
     memset(sector + 4, ' ', 10);
     memcpy(sector + 4, volume, strlen(volume));
-    // Free records retain the FORMAT test pattern and valid record checksums.
-    sector[15] = 2;
-    sector[29] = menuMediaChecksum(sector + 15, 14);
-    memset(sector + 30, 0xFC, 512);
-    sector[542] = menuMediaChecksum(sector + 30, 512);
+    // Leave EOF clear and record length zero so every new sector is free to use.
+    // NOTE: FORMAT's EOF test records would mark the entire cartridge unusable.
     bool success = true;
     for (unsigned number = 254; success && (number > 0); --number)
     {

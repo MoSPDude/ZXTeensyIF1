@@ -23,7 +23,8 @@ class MdrZXTeensy
 
     protected :
         static const size_t SECTOR_SIZE = 543;
-        static const uint8_t BUFFER_SECTORS = 4;
+        static const uint8_t BUFFER_SECTORS = 8;
+        static const uint8_t BATCH_SECTORS = BUFFER_SECTORS / 2;
         static const size_t HEADER_SIZE = 15;
         static const size_t RECORD_SIZE = SECTOR_SIZE - HEADER_SIZE;
 
@@ -44,8 +45,6 @@ class MdrZXTeensy
         bool mdrReadOnly;
         uint8_t numSectors;
         uint8_t bufferSectors;
-        uint8_t buffer[BUFFER_SECTORS][SECTOR_SIZE];
-        uint8_t saveBuffer[SECTOR_SIZE];
 
         // Publish the complete cartridge configuration in one aligned store.
         // Withdraw it before changing configuration; retain it after an I/O error
@@ -57,10 +56,10 @@ class MdrZXTeensy
         volatile uint8_t headSectorIndex;
         volatile uint8_t sectorIndex;
         volatile uint8_t fileSectorIndex;
+        volatile uint8_t bufferStart;
         volatile size_t headPosition;
         // Clear dirty flags before publishing a batch; the ISR marks its written slots.
         volatile bool sectorDirty[BUFFER_SECTORS];
-        uint8_t savedSectors;
         volatile uint8_t driveSelected;
         volatile uint8_t controlByte;
         uint8_t lastData;
@@ -69,8 +68,13 @@ class MdrZXTeensy
         uint8_t* writeBufferPtr;
         uint8_t* writeBufferEnd;
         bool invalidPreamble;
+        // Alternate capture windows within one pool; retired slots stay pinned during SD writes.
+        // Keep bus state before the pool so ISR offsets remain small.
+        uint8_t buffer[BUFFER_SECTORS][SECTOR_SIZE];
 
         void close();
+        error_t loadSectors(uint8_t firstSlot, uint8_t firstSector);
+        error_t saveSectors(uint8_t firstSlot, uint8_t firstSector, uint8_t dirty);
 
         inline bool isSelected(uint32_t state) const __attribute__((always_inline))
         {
@@ -92,12 +96,12 @@ class MdrZXTeensy
 
     public :
         MdrZXTeensy() : mdrEnabled(false), mdrReadOnly(false), numSectors(0), bufferSectors(0),
-            buffer{}, saveBuffer{}, cartridgeState(0),
-            headSectorIndex(0), sectorIndex(NO_SECTOR), fileSectorIndex(NO_SECTOR),
-            headPosition(HEADER_GAP_POSITION), sectorDirty{}, savedSectors(0),
+            cartridgeState(0),
+            headSectorIndex(0), sectorIndex(NO_SECTOR), fileSectorIndex(NO_SECTOR), bufferStart(0),
+            headPosition(HEADER_GAP_POSITION), sectorDirty{},
             driveSelected(0), controlByte(0xEE), lastData(0xFF), fileNeedsSync(false),
             preamblePosition(0), writeBufferPtr(0), writeBufferEnd(0),
-            invalidPreamble(false)
+            invalidPreamble(false), buffer{}
         {
         }
 
@@ -155,7 +159,7 @@ class MdrZXTeensy
                     {
                         size_t bufferPosition = (position < HEADER_SIZE) ?
                             position : position - GAP_SIZE;
-                        lastData = buffer[slot][bufferPosition];
+                        lastData = buffer[bufferStart + slot][bufferPosition];
                         headPosition = position + 1;
                     }
                     // Retain the ULA data latch for the ROM's format read test.
@@ -255,6 +259,7 @@ class MdrZXTeensy
                         uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
                         if (slot < bufferSectors)
                         {
+                            slot += bufferStart;
                             bool header = ((data & 0x01) != 0);
                             headPosition = header ? 0 : RECORD_POSITION;
                             writeBufferPtr = buffer[slot] + (header ? 0 : HEADER_SIZE);

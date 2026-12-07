@@ -22,11 +22,11 @@ FLASHMEM __attribute__((noinline)) void MdrZXTeensy::begin(const char* fileName,
             uint64_t sectors = fileSize / SECTOR_SIZE;
 
             // Accept complete sectors with an optional cartridge write-protect byte.
-            if ((sectors > 0) && (sectors <= 254) &&
+            if ((sectors > 8) && (sectors <= 254) &&
                 ((fileSize % SECTOR_SIZE) <= 1))
             {
                 numSectors = (uint8_t)sectors;
-                bufferSectors = (numSectors < BUFFER_SECTORS) ? numSectors : BUFFER_SECTORS;
+                bufferSectors = (numSectors < BATCH_SECTORS) ? numSectors : BATCH_SECTORS;
                 uint8_t protectedByte = 0;
                 if (((fileSize % SECTOR_SIZE) == 0) ||
                     (mdrFile.seek(numSectors * SECTOR_SIZE) &&
@@ -37,11 +37,11 @@ FLASHMEM __attribute__((noinline)) void MdrZXTeensy::begin(const char* fileName,
                     headSectorIndex = 0;
                     sectorIndex = (uint8_t)(0 - bufferSectors);
                     fileSectorIndex = NO_SECTOR;
+                    bufferStart = 0;
                     for (uint8_t slot = 0; slot < BUFFER_SECTORS; ++slot)
                     {
                         sectorDirty[slot] = false;
                     }
-                    savedSectors = 0;
                     fileNeedsSync = false;
                     driveSelected = 0;
                     controlByte = 0xEE;
@@ -88,6 +88,79 @@ void MdrZXTeensy::close()
     fileSectorIndex = NO_SECTOR;
 }
 
+MdrZXTeensy::error_t MdrZXTeensy::loadSectors(uint8_t firstSlot, uint8_t firstSector)
+{
+    error_t error = NO_ERROR;
+    uint8_t firstCount = numSectors - firstSector;
+    if (firstCount > bufferSectors)
+    {
+        firstCount = bufferSectors;
+    }
+    if (mdrFile.seek((size_t)firstSector * SECTOR_SIZE))
+    {
+        size_t length = firstCount * SECTOR_SIZE;
+        if (mdrFile.read(buffer[firstSlot], length) != (int)length)
+        {
+            error = READ_FAILED;
+        }
+    } else {
+        error = SEEK_FAILED;
+    }
+    // Split a window at the cartridge end, excluding its protection byte.
+    if ((error == NO_ERROR) && (firstCount < bufferSectors))
+    {
+        if (mdrFile.seek(0))
+        {
+            size_t length = (bufferSectors - firstCount) * SECTOR_SIZE;
+            if (mdrFile.read(buffer[firstSlot + firstCount], length) != (int)length)
+            {
+                error = READ_FAILED;
+            }
+        } else {
+            error = SEEK_FAILED;
+        }
+    }
+    return error;
+}
+
+MdrZXTeensy::error_t MdrZXTeensy::saveSectors(uint8_t firstSlot, uint8_t firstSector, uint8_t dirty)
+{
+    error_t error = NO_ERROR;
+    while (dirty && (error == NO_ERROR))
+    {
+        uint8_t slot = 0;
+        while ((dirty & (1U << slot)) == 0)
+        {
+            ++slot;
+        }
+        size_t sector = (size_t)firstSector + slot;
+        if (sector >= numSectors)
+        {
+            sector -= numSectors;
+        }
+        uint8_t count = 1;
+        while (((slot + count) < bufferSectors) && ((sector + count) < numSectors) &&
+            (dirty & (1U << (slot + count))))
+        {
+            ++count;
+        }
+        if (mdrFile.seek(sector * SECTOR_SIZE))
+        {
+            size_t length = count * SECTOR_SIZE;
+            if (mdrFile.write(buffer[firstSlot + slot], length) == length)
+            {
+                fileNeedsSync = true;
+            } else {
+                error = WRITE_FAILED;
+            }
+        } else {
+            error = SEEK_FAILED;
+        }
+        dirty &= ~(((1U << count) - 1U) << slot);
+    }
+    return error;
+}
+
 void MdrZXTeensy::onTick()
 {
     if (mdrEnabled)
@@ -95,128 +168,111 @@ void MdrZXTeensy::onTick()
         error_t ioError = (cartridgeState & CARTRIDGE_STOPPED) ? BUFFER_OVERRUN : NO_ERROR;
         uint8_t index = headSectorIndex;
         uint8_t completed = (uint8_t)(index - sectorIndex);
-        if ((fileSectorIndex != NO_SECTOR) &&
+        uint8_t firstSlot = bufferStart;
+        uint8_t firstSector = fileSectorIndex;
+        if ((firstSector != NO_SECTOR) &&
             ((cartridgeState == 0) || (ioError != NO_ERROR)) &&
-            (completed < bufferSectors) && sectorDirty[completed])
+            (completed < bufferSectors) && sectorDirty[firstSlot + completed])
         {
             // Preserve an unfinished block when ejecting or stopping after an error.
             ++completed;
         }
-        uint8_t pending = (fileSectorIndex != NO_SECTOR) ? completed - savedSectors : 0;
-        if ((pending > 0) || ((fileSectorIndex == NO_SECTOR) &&
-            (cartridgeState != 0) && (ioError == NO_ERROR)))
+        bool readingOrStopped = (!isMotorOn() || ((controlByte & 0x0C) == 0x0C));
+        uint8_t dirty = 0;
+        if ((firstSector != NO_SECTOR) && ((completed == bufferSectors) ||
+            readingOrStopped || (cartridgeState == 0) || (ioError != NO_ERROR)))
         {
-            do {
-                bool savePending = false;
-                size_t savedSector = 0;
-                if (pending > 0)
+            for (uint8_t slot = 0; slot < completed; ++slot)
+            {
+                if (sectorDirty[firstSlot + slot])
                 {
-                    // Preserve one completed sector before making its slot reusable.
-                    uint8_t slot = savedSectors;
-                    savePending = sectorDirty[slot];
-                    if (savePending)
-                    {
-                        asm volatile ("" ::: "memory");
-                        memcpy(saveBuffer, buffer[slot], SECTOR_SIZE);
-                        savedSector = (size_t)fileSectorIndex + slot;
-                        if (savedSector >= numSectors)
-                        {
-                            savedSector -= numSectors;
-                        }
-                    }
-                    ++savedSectors;
-                    --pending;
+                    dirty |= (1U << slot);
                 }
+            }
+        }
 
-                // Refill only after every old slot has been preserved or committed.
-                // Let end drain the withdrawn cartridge without fetching another batch.
-                if ((cartridgeState != 0) && (ioError == NO_ERROR) &&
-                    ((cartridgeState & CARTRIDGE_STOPPED) == 0) &&
-                    ((fileSectorIndex == NO_SECTOR) || (savedSectors == bufferSectors)))
+        // Prepare the other window while retired slots remain untouched for their SD write.
+        // Let end drain the withdrawn cartridge without fetching another window.
+        if ((cartridgeState != 0) && (ioError == NO_ERROR) &&
+            ((cartridgeState & CARTRIDGE_STOPPED) == 0) &&
+            ((firstSector == NO_SECTOR) || (completed == bufferSectors)))
+        {
+            uint8_t nextSlot = (firstSector == NO_SECTOR ? 0 : (firstSlot ^ BATCH_SECTORS));
+            size_t nextSector = (firstSector != NO_SECTOR) ?
+                (size_t)firstSector + bufferSectors : 0;
+            if (nextSector >= numSectors)
+            {
+                nextSector -= numSectors;
+            }
+            if ((firstSector != NO_SECTOR) && (numSectors == bufferSectors))
+            {
+                // A fully resident cartridge already contains its newest bytes.
+                memcpy(buffer[nextSlot], buffer[firstSlot], bufferSectors * SECTOR_SIZE);
+            } else {
+                ioError = loadSectors(nextSlot, (uint8_t)nextSector);
+                // Carry pending changes across a short cartridge's physical wrap.
+                if ((ioError == NO_ERROR) && (numSectors < 2 * bufferSectors))
                 {
-                    size_t nextSector = (fileSectorIndex != NO_SECTOR) ?
-                        (size_t)fileSectorIndex + bufferSectors : 0;
-                    if (nextSector >= numSectors)
+                    for (uint8_t oldSlot = 0; oldSlot < bufferSectors; ++oldSlot)
                     {
-                        nextSector -= numSectors;
-                    }
-
-                    // A fully resident cartridge already contains its newest bytes.
-                    bool loaded = (fileSectorIndex != NO_SECTOR) &&
-                        (numSectors == bufferSectors);
-                    if (!loaded)
-                    {
-                        size_t firstSectors = numSectors - nextSector;
-                        if (firstSectors > bufferSectors)
+                        if (dirty & (1U << oldSlot))
                         {
-                            firstSectors = bufferSectors;
-                        }
-                        if (mdrFile.seek(nextSector * SECTOR_SIZE))
-                        {
-                            size_t length = firstSectors * SECTOR_SIZE;
-                            if (mdrFile.read(buffer, length) == (int)length)
+                            size_t oldSector = (size_t)firstSector + oldSlot;
+                            if (oldSector >= numSectors)
                             {
-                                loaded = true;
-                            } else {
-                                ioError = READ_FAILED;
+                                oldSector -= numSectors;
                             }
-                        } else {
-                            ioError = SEEK_FAILED;
-                        }
-                        // Split the batch at the cartridge end, excluding its protection byte.
-                        if (loaded && (firstSectors < bufferSectors))
-                        {
-                            loaded = false;
-                            if (mdrFile.seek(0))
+                            for (uint8_t slot = 0; slot < bufferSectors; ++slot)
                             {
-                                size_t length = (bufferSectors - firstSectors) * SECTOR_SIZE;
-                                if (mdrFile.read(buffer[firstSectors], length) == (int)length)
+                                size_t sector = nextSector + slot;
+                                if (sector >= numSectors)
                                 {
-                                    loaded = true;
-                                } else {
-                                    ioError = READ_FAILED;
+                                    sector -= numSectors;
                                 }
-                            } else {
-                                ioError = SEEK_FAILED;
+                                if (sector == oldSector)
+                                {
+                                    memcpy(buffer[nextSlot + slot], buffer[firstSlot + oldSlot], SECTOR_SIZE);
+                                }
                             }
                         }
                     }
-                    if (loaded && (ioError == NO_ERROR) &&
-                        ((cartridgeState & CARTRIDGE_STOPPED) == 0))
-                    {
-                        // Publish all ready sectors before starting the final sector's SD write.
-                        for (uint8_t slot = 0; slot < bufferSectors; ++slot)
-                        {
-                            sectorDirty[slot] = false;
-                        }
-                        fileSectorIndex = (uint8_t)nextSector;
-                        savedSectors = 0;
-                        asm volatile ("" ::: "memory");
-                        sectorIndex = index;
-                    }
                 }
-
-                // Commit one private snapshot while the ISR advances through the main batch.
-                if (savePending && !mdrReadOnly)
+            }
+            if ((ioError == NO_ERROR) && ((cartridgeState & CARTRIDGE_STOPPED) == 0))
+            {
+                // Publish slot ownership before making the new capture window visible to the ISR.
+                for (uint8_t slot = 0; slot < bufferSectors; ++slot)
                 {
-                    if (mdrFile.seek(savedSector * SECTOR_SIZE))
+                    sectorDirty[nextSlot + slot] = false;
+                }
+                fileSectorIndex = (uint8_t)nextSector;
+                bufferStart = nextSlot;
+                asm volatile ("" ::: "memory");
+                sectorIndex = index;
+            }
+        }
+
+        // Commit retired slots directly; the ISR now captures into different slots.
+        if (dirty && !mdrReadOnly)
+        {
+            error_t writeError = saveSectors(firstSlot, firstSector, dirty);
+            if (writeError == NO_ERROR)
+            {
+                for (uint8_t slot = 0; slot < completed; ++slot)
+                {
+                    if (dirty & (1U << slot))
                     {
-                        if (mdrFile.write(saveBuffer, SECTOR_SIZE) == SECTOR_SIZE)
-                        {
-                            fileNeedsSync = true;
-                        } else {
-                            ioError = WRITE_FAILED;
-                        }
-                    } else {
-                        ioError = SEEK_FAILED;
+                        sectorDirty[firstSlot + slot] = false;
                     }
                 }
-            } while (pending > 0);
+            } else {
+                ioError = writeError;
+            }
         }
 
         // FORMAT has a fixed inter-sector delay. Defer filesystem sync until writing stops.
         if (fileNeedsSync &&
-            (((controlByte & 0x0C) == 0x0C) || (cartridgeState == 0)))
+            (((controlByte & 0x0C) == 0x0C) || !isMotorOn() || (cartridgeState == 0)))
         {
             if (mdrFile.sync())
             {
