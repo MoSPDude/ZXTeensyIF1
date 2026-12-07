@@ -41,7 +41,7 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
         * Replaces the RTC ports while enabled with the normal UART
         * Supports https://hood.speccy.cz/dwnld/ZXDBdownloader_info.htm
 * ZX Microdrive cartridge loading, using the Interface 1 ROM
-    * Mounts an MDR image in drive 1 to 8, with up to 254 sectors
+    * Mounts an MDR image in drive 1 to 8, with 16 to 254 sectors (minimum 8688 data bytes)
     * If the drive conflicts with a real drive, then it will run the motor on that drive
 * USB mouse and gamepad Kempston interface
     * Not wired to the board - use a small lead that exits the case
@@ -384,8 +384,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:205552, data:139840, headers:8908   free for files:7772164
-   RAM1: variables:312448, code:158088, padding:5752   free for local variables:48000
+  FLASH: code:205304, data:139840, headers:9156   free for files:7772164
+   RAM1: variables:316384, code:157784, padding:6056   free for local variables:44064
    RAM2: variables:495584  free for malloc/new:28704
 ```
 

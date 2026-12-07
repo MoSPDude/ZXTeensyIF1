@@ -23,8 +23,9 @@ class MdrZXTeensy
 
     protected :
         static const size_t SECTOR_SIZE = 543;
-        static const uint8_t BUFFER_SECTORS = 8;
-        static const uint8_t BATCH_SECTORS = BUFFER_SECTORS / 2;
+        static const size_t FILE_SECTOR_SIZE = 512;
+        static const uint8_t BUFFER_SECTORS = 16;
+        static const size_t BUFFER_SIZE = BUFFER_SECTORS * FILE_SECTOR_SIZE;
         static const size_t HEADER_SIZE = 15;
         static const size_t RECORD_SIZE = SECTOR_SIZE - HEADER_SIZE;
 
@@ -36,7 +37,6 @@ class MdrZXTeensy
         static const size_t SECTOR_END = SECTOR_SIZE + GAP_SIZE;
         // Let the leading gap wrap to header byte zero without moving the data.
         static const size_t HEADER_GAP_POSITION = (size_t)0 - GAP_SIZE;
-        static const uint8_t NO_SECTOR = 0xFF;
         static const uint32_t WRITE_PROTECTED = 0x100;
         static const uint32_t CARTRIDGE_STOPPED = 0x200;
 
@@ -44,37 +44,39 @@ class MdrZXTeensy
         bool mdrEnabled;
         bool mdrReadOnly;
         uint8_t numSectors;
-        uint8_t bufferSectors;
+        size_t dataSize;
+        size_t nextFilePosition;
+        size_t filePosition[BUFFER_SECTORS];
 
         // Publish the complete cartridge configuration in one aligned store.
         // Withdraw it before changing configuration; retain it after an I/O error
         // so the physical Interface 1 cannot take over an unfinished command.
         volatile uint32_t cartridgeState;
 
-        // The ISR advances the head counter through the batch published by foreground.
-        // Keep its counter separate from the batch's physical position in the file.
-        volatile uint8_t headSectorIndex;
-        volatile uint8_t sectorIndex;
+        // Retire file sectors only after the MDR head can no longer revisit them.
+        // Publish refilled slots with one aligned counter store, without masking the ISR.
+        // Use byte counters to preserve distances across ring and counter wrap.
+        volatile uint32_t bufferEndIndex;
         volatile uint8_t fileSectorIndex;
-        volatile uint8_t bufferStart;
+        volatile uint32_t sectorBufferIndex;
+        volatile size_t bufferIndex;
         volatile size_t headPosition;
-        // Clear dirty flags before publishing a batch; the ISR marks its written slots.
-        volatile bool sectorDirty[BUFFER_SECTORS];
+        // The ISR marks each file sector it writes, independently of MDR boundaries.
+        volatile uint16_t sectorDirty;
         volatile uint8_t driveSelected;
         volatile uint8_t controlByte;
         uint8_t lastData;
         bool fileNeedsSync;
         size_t preamblePosition;
-        uint8_t* writeBufferPtr;
-        uint8_t* writeBufferEnd;
+        size_t writeBytesRemaining;
         bool invalidPreamble;
-        // Alternate capture windows within one pool; retired slots stay pinned during SD writes.
-        // Keep bus state before the pool so ISR offsets remain small.
-        uint8_t buffer[BUFFER_SECTORS][SECTOR_SIZE];
+        // Align every file-sector transfer for the SD driver's DMA path.
+        // Keep bus state before the linear ring so ISR offsets remain small.
+        uint8_t buffer[BUFFER_SIZE] __attribute__((aligned(16)));
 
         void close();
-        error_t loadSectors(uint8_t firstSlot, uint8_t firstSector);
-        error_t saveSectors(uint8_t firstSlot, uint8_t firstSector, uint8_t dirty);
+        error_t loadSector(uint8_t slot);
+        error_t saveSector(uint8_t slot);
 
         inline bool isSelected(uint32_t state) const __attribute__((always_inline))
         {
@@ -82,25 +84,38 @@ class MdrZXTeensy
                 ((state & driveSelected & 0xFF) != 0);
         }
 
-        // Observe foreground publication before accessing the current sector.
+        // Keep the whole MDR sector available for header/record restarts.
         inline bool isSectorReady() const __attribute__((always_inline))
         {
-            return ((uint8_t)(headSectorIndex - sectorIndex) < bufferSectors);
+            return ((int32_t)(bufferEndIndex - sectorBufferIndex) >= (int32_t)SECTOR_SIZE);
         }
 
         inline void requestNextSector() __attribute__((always_inline))
         {
+            uint32_t next = sectorBufferIndex + SECTOR_SIZE;
+            uint32_t sector = fileSectorIndex + 1;
+            if (sector == numSectors)
+            {
+                // Skip the final file sector's padding and the protection trailer.
+                next = (next + FILE_SECTOR_SIZE - 1) & ~(FILE_SECTOR_SIZE - 1);
+                sector = 0;
+            }
+            bufferIndex = next & (BUFFER_SIZE - 1);
+            fileSectorIndex = sector;
             headPosition = HEADER_GAP_POSITION;
-            ++headSectorIndex;
+            asm volatile ("" ::: "memory");
+            sectorBufferIndex = next;
         }
 
     public :
-        MdrZXTeensy() : mdrEnabled(false), mdrReadOnly(false), numSectors(0), bufferSectors(0),
+        MdrZXTeensy() : mdrEnabled(false), mdrReadOnly(false), numSectors(0),
+            dataSize(0), nextFilePosition(0), filePosition{},
             cartridgeState(0),
-            headSectorIndex(0), sectorIndex(NO_SECTOR), fileSectorIndex(NO_SECTOR), bufferStart(0),
-            headPosition(HEADER_GAP_POSITION), sectorDirty{},
+            bufferEndIndex(BUFFER_SIZE), fileSectorIndex(0),
+            sectorBufferIndex(0), bufferIndex(0),
+            headPosition(HEADER_GAP_POSITION), sectorDirty(0),
             driveSelected(0), controlByte(0xEE), lastData(0xFF), fileNeedsSync(false),
-            preamblePosition(0), writeBufferPtr(0), writeBufferEnd(0),
+            preamblePosition(0), writeBytesRemaining(0),
             invalidPreamble(false), buffer{}
         {
         }
@@ -126,20 +141,12 @@ class MdrZXTeensy
 
         inline bool getCurrentFileSector(uint8_t* fileSector) const
         {
-            uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
-            uint8_t firstSector = fileSectorIndex;
-            if ((fileSector == 0) || (firstSector == NO_SECTOR) ||
-                (slot >= bufferSectors))
+            bool ready = (fileSector != 0) && isMounted() && isSectorReady();
+            if (ready)
             {
-                return false;
+                *fileSector = fileSectorIndex;
             }
-            uint16_t sector = (uint16_t)firstSector + slot;
-            if (sector >= numSectors)
-            {
-                sector -= numSectors;
-            }
-            *fileSector = (uint8_t)sector;
-            return true;
+            return ready;
         }
 
         // Return ownership and the byte from the same cartridge-state snapshot.
@@ -150,16 +157,15 @@ class MdrZXTeensy
             const bool selected = ((state & driveSelected) != 0);
             if (selected && !(state & CARTRIDGE_STOPPED))
             {
-                uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
-                if ((slot < bufferSectors) && ((controlByte & 0x0C) == 0x0C))
+                if (isSectorReady() && ((controlByte & 0x0C) == 0x0C))
                 {
                     size_t position = headPosition;
                     if ((position < HEADER_SIZE) ||
                         ((position >= RECORD_POSITION) && (position < SECTOR_END)))
                     {
-                        size_t bufferPosition = (position < HEADER_SIZE) ?
-                            position : position - GAP_SIZE;
-                        lastData = buffer[bufferStart + slot][bufferPosition];
+                        size_t index = bufferIndex;
+                        lastData = buffer[index];
+                        bufferIndex = (index + 1) & (BUFFER_SIZE - 1);
                         headPosition = position + 1;
                     }
                     // Retain the ULA data latch for the ROM's format read test.
@@ -192,6 +198,7 @@ class MdrZXTeensy
                             if (position < HEADER_SIZE)
                             {
                                 position = HEADER_SIZE;
+                                bufferIndex = (sectorBufferIndex + HEADER_SIZE) & (BUFFER_SIZE - 1);
                             }
                             size_t gapPosition = (position >= HEADER_GAP_POSITION) ?
                                 position - HEADER_GAP_POSITION : position - HEADER_SIZE;
@@ -224,7 +231,7 @@ class MdrZXTeensy
                     (previousSelection != driveSelected))
                 {
                     preamblePosition = 0;
-                    writeBufferPtr = writeBufferEnd = 0;
+                    writeBytesRemaining = 0;
                     invalidPreamble = false;
                     if (((data & 0x0C) == 0x0C) && ((previous & 0x08) == 0))
                     {
@@ -233,6 +240,7 @@ class MdrZXTeensy
                         if (isSectorReady())
                         {
                             headPosition = HEADER_GAP_POSITION;
+                            bufferIndex = sectorBufferIndex & (BUFFER_SIZE - 1);
                         }
                     }
                 }
@@ -254,31 +262,37 @@ class MdrZXTeensy
                     }
                     ++preamblePosition;
                 } else {
-                    if (writeBufferPtr == 0)
+                    if (preamblePosition == 12)
                     {
-                        uint8_t slot = (uint8_t)(headSectorIndex - sectorIndex);
-                        if (slot < bufferSectors)
+                        ++preamblePosition;
+                        if (isSectorReady())
                         {
-                            slot += bufferStart;
                             bool header = ((data & 0x01) != 0);
                             headPosition = header ? 0 : RECORD_POSITION;
-                            writeBufferPtr = buffer[slot] + (header ? 0 : HEADER_SIZE);
-                            writeBufferEnd = writeBufferPtr + (header ? HEADER_SIZE : RECORD_SIZE);
-                            sectorDirty[slot] = true;
+                            bufferIndex = (sectorBufferIndex + (header ? 0 : HEADER_SIZE)) & (BUFFER_SIZE - 1);
+                            writeBytesRemaining = header ? HEADER_SIZE : RECORD_SIZE;
                         } else {
                             // Stop transfers until foreground can close the exhausted cartridge.
                             cartridgeState |= CARTRIDGE_STOPPED;
                         }
                     }
-                    if (writeBufferPtr != writeBufferEnd)
+                    if (writeBytesRemaining != 0)
                     {
-                        // Capture directly into the current sector of the published batch.
-                        // NOTE: Its cached pointers remain valid until the record completes.
-                        *writeBufferPtr++ = data;
-                        ++headPosition;
-                        if ((writeBufferPtr == writeBufferEnd) && (headPosition == SECTOR_END))
+                        // Capture payload bytes across file-sector and ring boundaries.
+                        size_t index = bufferIndex;
+                        buffer[index] = data;
+                        asm volatile ("" ::: "memory");
+                        uint16_t dirty = 1U << (index / FILE_SECTOR_SIZE);
+                        if ((sectorDirty & dirty) == 0)
                         {
-                            // Leave this sector for foreground and use the next buffered sector.
+                            __atomic_fetch_or(&sectorDirty, dirty, __ATOMIC_RELAXED);
+                        }
+                        bufferIndex = (index + 1) & (BUFFER_SIZE - 1);
+                        --writeBytesRemaining;
+                        ++headPosition;
+                        if ((writeBytesRemaining == 0) && (headPosition == SECTOR_END))
+                        {
+                            // Release consumed file sectors for foreground writeback and refill.
                             requestNextSector();
                         }
                     }
