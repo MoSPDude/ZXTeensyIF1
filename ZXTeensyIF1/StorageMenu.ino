@@ -60,7 +60,7 @@ char* menuStorageControls(char* ptr)
         (fileManagerState.pending != FILE_NONE ? FM_CANCEL : FM_EXIT), ptr,
         (fileManagerState.pending != FILE_NONE ?
             MENU_STRINGS[STRING_FILE_MANAGER_CANCEL] :
-            MENU_STRINGS[STRING_CANCEL]));
+            MENU_STRINGS[STRING_FILE_MANAGER_EXIT]));
     if (fileManagerState.message)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,

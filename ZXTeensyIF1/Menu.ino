@@ -969,8 +969,8 @@ char* menuGenerateInGameSettings(char* ptr)
     if (!menuMachineIs48k() && ((spectrumBankM & 0x20) == 0x00) &&
         ((romArrayPresent & (BANK_ROM0 | BANK_ROM1)) == BANK_ROM0))
     {
-        ptr = menuInsertSetting(MENU_ACTION_IN_GAME_EXIT_48K, 0, ptr,
-            MENU_STRINGS[STRING_IN_GAME_EXIT_48K], 0);
+        ptr = menuInsertBack(MENU_ACTION_IN_GAME_EXIT_48K, 0, ptr,
+            MENU_STRINGS[STRING_IN_GAME_EXIT_48K]);
     }
 #ifdef HDMI_CDC_OUTPUT
     if (hdmiCdcConnected)
@@ -1928,8 +1928,6 @@ FLASHMEM char* menuGenerateBrowser(char* ptr)
                 bool allowExpanded = (menuCurrent == MENU_TYPE_BROWSER_EXPAND);
                 bool updatePageState = !allowExpanded;
                 renderView = true;
-                ptr = menuInsertBack(MENU_ACTION_BROWSER_CD,
-                    BROWSER_PARENT_INDEX, ptr, "..");
                 if (fileManagerEnabled)
                 {
                     ptr = menuInsertSettingIcon(MENU_ACTION_FILE_MANAGER, FM_CURRENT, ptr,
@@ -1937,6 +1935,8 @@ FLASHMEM char* menuGenerateBrowser(char* ptr)
                             MENU_STRINGS[STRING_FILE_MANAGER_CURRENT_ACTION] :
                             MENU_STRINGS[STRING_FILE_MANAGER_CURRENT]), CHAR_DIR);
                 }
+                ptr = menuInsertBack(MENU_ACTION_BROWSER_CD,
+                    BROWSER_PARENT_INDEX, ptr, "..");
                 if (menuBrowserPreviousPage && menuBrowserHasLowerBound)
                 {
                     // Moving backwards collects entries up to the current lower
