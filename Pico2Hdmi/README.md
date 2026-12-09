@@ -104,6 +104,8 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xFC00`-`0xFCFF` | 1 | Raster timestamp metadata; address low byte is timestamp bits 7-0 and data is bits 15-8 |
 | `0xFD00`-`0xFD7F` | 1 | Timed border change; address bits 6-0 give horizontal phase 0-127, data bits 2-0 give colour |
 | `0xFF3B` | 1 | ULAplus data |
+| `0xFFF8` | 1 | SpecDrum stream enable (`1`) or disable (`0`); flags must be zero |
+| `0xFFF9` | 1-60 | SpecDrum PCM block; data is the following raw sample count, flags must be zero |
 | `0xFFFA` | 1-60 | Beeper PCM block; data is the following raw sample count, flags must be zero |
 | `0xFFFB` | 1 | Timex video-control port `FF` |
 | `0xFFFC` | 1 | Source-frame marker; data is an 8-bit wrapping frame sequence |
@@ -177,6 +179,30 @@ Legacy extension samples remain supported: audio-only headers are
 `FF FF 00 02`, `FF FF 00 0A`, `FF FF 00 12`, or `FF FF 00 1A`.
 They are converted to the same weighted PCM range and applied without prefill.
 New PCM-block senders require the updated Pico firmware.
+
+SpecDrum uses separate `F9 FF nn 00` blocks with the same packet-local length
+rules and unrestricted sample bytes. Each unsigned byte is the held external
+DAC level for one 44.1 kHz period; neither endpoint assumes a silence code or
+subtracts a fixed PCM midpoint. The Teensy samples the latest port-`DF` latch in
+the foreground on the beeper clock. This preserves held levels, but cannot
+reconstruct DAC writes between foreground snapshots or recover missed sample
+boundaries after a stall.
+
+The Teensy sends `F8 FF 01 00` before starting the SpecDrum stream. It captures
+and sends SpecDrum PCM only while enabled, adding 47,040 bytes/s for full blocks.
+Disabling sends one `F8 FF 00 00` command and discards the sender's queued DAC
+samples. The Pico clears that source's queue and filter state and mutes it;
+reset also disables it. Repeating the same enable command leaves playback
+undisturbed. Older Pico firmware does not implement these two new addresses;
+update both boards before enabling SpecDrum.
+
+The SpecDrum sender has its own 256-byte ring and the Pico its own 2048-byte
+ring, with the same 120-sample prefill as the beeper. Empty receive queues hold
+their last DAC level while refilling, allowing the analogue filter to settle.
+Both audio sources take alternate audio turns, with queued video getting the
+turn between audio packets. `hdmiCdcSpecDrumOverflows`,
+`machineState.specDrum.sampleOverflows`/`sampleUnderflows`, and
+`protocolCounters.specDrumSamples` expose diagnostics without printing on CDC.
 
 The reset message is `FF FF FF 00`. It clears all display files and restores
 the ULA, ULAplus, Timex, AY, and beeper state without resetting protocol
@@ -387,6 +413,35 @@ fixed-point 160 Hz high-pass and 10 kHz low-pass at the HDMI sample rate. This
 approximates the AC-coupled grey +2 SOUND output: a held ULA level decays to
 silence, while edges and audible square-wave content pass without the previous
 per-source hard clipping.
+
+SpecDrum is filtered independently, then added equally to left and right after
+the ULA and AY paths. No `/2` is applied to either sampled source; the sum uses
+32-bit headroom and saturates only at the final signed 16-bit HDMI output.
+
+Its output model follows the two low-pass sections and output coupling in
+[R. Koning's original SpecDrum schematic](https://worldofspectrum.net/pub/sinclair/technical-docs/CheetahSpecDrum_Schematics.gif).
+The drawing labels only one filter capacitor as 0.01 uF and leaves the input
+coupling capacitor unspecified, so it does not establish the complete response.
+The initial equal-10-nF approximation produced an overall corner near 1.1 kHz
+and excessively suppressed the factory hi-hat samples.
+
+The provisional reconstruction filter now uses four coincident 11.668 kHz
+poles, equivalent to equal 6.2 kohm/2.2 nF RC sections. Its combined digital
+-3 dB point is about 4.87 kHz at 44.1 kHz, preserving more hi-hat body. The
+1 uF output capacitor, 680 ohm series resistor and 100 kohm load give a 1.58 Hz
+high-pass. Trapezoidal sections use Q16 state and Q30 coefficients. Filter state
+starts at the first received DAC level to avoid an artificial startup transient,
+so a held code of either 0 or 128 (or any other value) produces silence after
+coupling. The unspecified input coupling pole and op-amp rail distortion are
+omitted; this is not a measured original-hardware response.
+
+The factory kit leaves headroom for three simultaneously mixed drums; sound 6,
+HIHAT C, uses only about +/-20 DAC steps. The 8192-unit PCM span for the complete
+DAC range is adjusted for the output resistor/load, then given a separate x4
+gain (12 dB) after filtering. This raises SpecDrum relative to the ULA while
+preserving fixed-point state headroom and the relative levels of its instruments.
+The original external amplifier gives no calibrated level relative to the
+Spectrum speaker. Final HDMI saturation remains after all sources are summed.
 
 On each EAR/MIC transition, the Teensy GPIO ISR adds the elapsed CPU cycles to
 two unsigned high-time counters and publishes the new level and timestamp.

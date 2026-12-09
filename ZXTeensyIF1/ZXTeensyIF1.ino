@@ -722,6 +722,7 @@ volatile uint8_t spectrumBankM = 0x00;
 volatile uint8_t spectrumBank678 = 0x00;
 volatile uint8_t spectrumAyReg = 0x00;
 
+// HDMI A/V over USB Serial (USB CDC)
 #ifdef HDMI_CDC_OUTPUT
 // NOTE: Pico2 TinyUSB CDC uses 64-byte full-speed bulk endpoints
 static const uint8_t CDC_PACKET_SIZE = 64;
@@ -734,7 +735,8 @@ static const uint16_t CDC_FRAME_MARKER_ADDRESS = 0xFFFC;
 static const uint16_t CDC_BORDER_PHASE_BASE = 0xFD00;
 static const uint16_t CDC_BORDER_PHASE_ADDRESS_MASK = 0xFF80;
 static const uint16_t CDC_AUDIO_BLOCK_ADDRESS = 0xFFFA;
-// Synthetic protocol address, outside all mirrored display-file ranges.
+static const uint16_t CDC_SPECDRUM_BLOCK_ADDRESS = 0xFFF9;
+static const uint16_t CDC_SPECDRUM_ENABLE_ADDRESS = 0xFFF8;
 static const uint16_t CDC_TIMEX_CONTROL_ADDRESS = 0xFFFB;
 static const uint16_t CDC_ULAPLUS_SELECT_ADDRESS = 0xBF3B;
 static const uint16_t CDC_ULAPLUS_DATA_ADDRESS = 0xFF3B;
@@ -746,6 +748,7 @@ static const uint16_t CDC_RASTER_TIMESTAMP_INVALID = UINT16_MAX;
 static const uint32_t CDC_AUDIO_SAMPLE_RATE = 44100;
 static const size_t CDC_AUDIO_BUFFER_SIZE = 256;
 static const size_t CDC_AUDIO_BLOCK_SAMPLES = CDC_PACKET_SIZE - 4;
+
 // Read captured addresses directly while retaining the byte ring's aliasing
 // and unaligned layout. Producers still publish complete three-byte records.
 struct __attribute__((packed, may_alias)) HdmiCdcCommand {
@@ -761,6 +764,7 @@ struct __attribute__((packed, may_alias)) HdmiCdcCommand {
 static_assert(sizeof(HdmiCdcCommand) == 3, "CDC capture records are three bytes");
 static_assert((CDC_AUDIO_BUFFER_SIZE & (CDC_AUDIO_BUFFER_SIZE - 1)) == 0,
     "Audio sample buffer size must be a power of two");
+
 #ifdef HDMI_CDC_ULA_128K
 static const uint16_t CDC_ULA_SOURCE_LINES = 311;
 static const uint16_t CDC_ULA_TSTATES_PER_LINE = 228;
@@ -784,16 +788,19 @@ static const uint32_t CDC_FRAME_APPROX_GRACE_CYCLES = 2 * (CDC_FRAME_APPROX_PERI
 static const uint32_t CDC_FRAME_APPROX_MISSED_ACK_CYCLES = CDC_FRAME_APPROX_PERIOD_CYCLES + CDC_FRAME_APPROX_GRACE_CYCLES;
 static const uint8_t CDC_FRAME_SETTLING_COUNT = 2;
 
+// HDMI A/V over USB Serial (CDC) buffers
 USBSerial hdmiCdc(usbHost);
 DMAMEM RingBuffer<CDC_BUFFER_SIZE> hdmiCdcBuffer;
-// Align packet storage for word-sized header and PCM copies.
 alignas(4) uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] = {};
+
+// Beeper over HDMI CDC
 volatile uint8_t hdmiCdcUlaBeeper = 0;
 volatile uint8_t hdmiCdcUlaBorder = 0;
 volatile uint32_t hdmiCdcBeeperLastCycle = 0;
 volatile uint32_t hdmiCdcBeeperEarHighCycles = 0;
 volatile uint32_t hdmiCdcBeeperMicHighCycles = 0;
-// Keep normal PCM reads aligned so wrapped blocks can also use word copies.
+
+// Beeper sampling over HDMI CDC
 alignas(4) DMAMEM uint8_t hdmiCdcAudioBuffer[CDC_AUDIO_BUFFER_SIZE];
 uint16_t hdmiCdcAudioRead = 0;
 uint16_t hdmiCdcAudioWrite = 0;
@@ -806,6 +813,20 @@ uint32_t hdmiCdcAudioWaitCycles = 0;
 volatile uint32_t hdmiCdcAudioOverflows = 0;
 volatile uint32_t hdmiCdcAudioLateSamples = 0;
 bool hdmiCdcLastPacketWasAudio = false;
+
+// SpecDrum over HDMI CDC
+volatile bool specDrumPresent = false;
+volatile bool specDrumEnabled = false;
+volatile uint8_t specDrumData = 0x80;
+alignas(4) DMAMEM uint8_t hdmiCdcSpecDrumBuffer[CDC_AUDIO_BUFFER_SIZE];
+uint16_t hdmiCdcSpecDrumRead = 0;
+uint16_t hdmiCdcSpecDrumWrite = 0;
+uint16_t hdmiCdcSpecDrumCount = 0;
+volatile uint32_t hdmiCdcSpecDrumOverflows = 0;
+bool hdmiCdcSpecDrumStreaming = false;
+bool hdmiCdcLastAudioWasSpecDrum = false;
+
+// ULA/ULAPlus/Timex over HDMI CDC
 bool hdmiCdcYieldActive = false;
 volatile bool hdmiCdcConnected = false;
 volatile uint8_t hdmiCdcUlaPlusRegister = 0;
@@ -820,10 +841,7 @@ volatile uint32_t hdmiCdcPreviousFrameAckCycle = 0;
 volatile uint32_t hdmiCdcFrameAckCycle = 0;
 volatile bool hdmiCdcFrameAckCycleValid = false;
 volatile uint32_t hdmiCdcFramePeriodCycles = CDC_FRAME_DEFAULT_CYCLES;
-// Publish line cycles as one word; the ULA profile is fixed at compile time.
-// GPIO capture must never be masked while foreground timing is updated.
-volatile uint32_t hdmiCdcFrameLineCycles =
-    (CDC_FRAME_DEFAULT_CYCLES / CDC_ULA_SOURCE_LINES);
+volatile uint32_t hdmiCdcFrameLineCycles = (CDC_FRAME_DEFAULT_CYCLES / CDC_ULA_SOURCE_LINES);
 volatile uint16_t hdmiCdcLastTimestamp = CDC_RASTER_TIMESTAMP_INVALID;
 volatile uint8_t hdmiCdcFrameSequence = 0;
 volatile bool hdmiCdcFrameHasDisplayWrites = false;
@@ -1520,6 +1538,11 @@ inline __attribute__((optimize("O3"))) void hdmiCdcBegin()
     hdmiCdcAudioRead = 0;
     hdmiCdcAudioWrite = 0;
     hdmiCdcAudioCount = 0;
+    hdmiCdcSpecDrumRead = 0;
+    hdmiCdcSpecDrumWrite = 0;
+    hdmiCdcSpecDrumCount = 0;
+    hdmiCdcSpecDrumStreaming = false;
+    hdmiCdcLastAudioWasSpecDrum = false;
     hdmiCdcLastPacketWasAudio = false;
     hdmiCdcFrameSyncValid = false;
     hdmiCdcLastTimestamp = CDC_RASTER_TIMESTAMP_INVALID;
@@ -1583,6 +1606,11 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
     const uint64_t fullScale = (uint64_t)elapsed * 69;
     const uint8_t sample = (weightedCycles * 255 + fullScale / 2) / fullScale;
 
+    // Sample the independent DAC on the same clock without adding GPIO ISR
+    // work. Start only after the Pico has been told to enable this stream.
+    const bool sampleSpecDrum = specDrumEnabled && hdmiCdcSpecDrumStreaming;
+    const uint8_t drumSample = specDrumData;
+
     // A late snapshot preserves total pulse area but cannot reconstruct past
     // sample boundaries. Spread its average across the elapsed periods.
     if (sampleCount > 1)
@@ -1592,6 +1620,10 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
     if (sampleCount > CDC_AUDIO_BUFFER_SIZE)
     {
         hdmiCdcAudioOverflows += sampleCount - CDC_AUDIO_BUFFER_SIZE;
+        if (sampleSpecDrum)
+        {
+            hdmiCdcSpecDrumOverflows += sampleCount - CDC_AUDIO_BUFFER_SIZE;
+        }
         sampleCount = CDC_AUDIO_BUFFER_SIZE;
     }
     if (hdmiCdcAudioCount + sampleCount > CDC_AUDIO_BUFFER_SIZE)
@@ -1601,11 +1633,24 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
         hdmiCdcAudioCount -= discard;
         hdmiCdcAudioOverflows += discard;
     }
+    if (sampleSpecDrum && hdmiCdcSpecDrumCount + sampleCount > CDC_AUDIO_BUFFER_SIZE)
+    {
+        const uint32_t discard = hdmiCdcSpecDrumCount + sampleCount - CDC_AUDIO_BUFFER_SIZE;
+        hdmiCdcSpecDrumRead = (hdmiCdcSpecDrumRead + discard) & (CDC_AUDIO_BUFFER_SIZE - 1);
+        hdmiCdcSpecDrumCount -= discard;
+        hdmiCdcSpecDrumOverflows += discard;
+    }
     while (sampleCount-- != 0)
     {
         hdmiCdcAudioBuffer[hdmiCdcAudioWrite] = sample;
         hdmiCdcAudioWrite = (hdmiCdcAudioWrite + 1) & (CDC_AUDIO_BUFFER_SIZE - 1);
         ++hdmiCdcAudioCount;
+        if (sampleSpecDrum)
+        {
+            hdmiCdcSpecDrumBuffer[hdmiCdcSpecDrumWrite] = drumSample;
+            hdmiCdcSpecDrumWrite = (hdmiCdcSpecDrumWrite + 1) & (CDC_AUDIO_BUFFER_SIZE - 1);
+            ++hdmiCdcSpecDrumCount;
+        }
     }
 }
 
@@ -1812,6 +1857,7 @@ void hdmiCdcResolveFrameMarker()
 
             // Publish the measured line period to the GPIO capture interrupt
             // with one aligned word store, keeping bus capture enabled.
+            // NOTE: GPIO capture must never be masked while foreground timing is updated
             hdmiCdcFrameLineCycles = period / CDC_ULA_SOURCE_LINES;
             hdmiCdcFramePeriodCycles = period;
         }
@@ -2110,78 +2156,103 @@ FASTRUN void hdmiCdcOnTick()
     size_t remainingBytes = hdmiCdcBuffer.getSize();
     const bool videoReady = (remainingBytes >= 3);
     const bool audioReady = (hdmiCdcAudioCount >= CDC_AUDIO_BLOCK_SAMPLES);
-    if ((videoReady || audioReady) &&
+    const bool drumEnabled = specDrumEnabled;
+    const bool drumChanged = (drumEnabled != hdmiCdcSpecDrumStreaming);
+    const bool drumReady = drumEnabled && !drumChanged &&
+        (hdmiCdcSpecDrumCount >= CDC_AUDIO_BLOCK_SAMPLES);
+    if ((videoReady || audioReady || drumReady || drumChanged) &&
         (hdmiCdc.availableForWrite() >= CDC_PACKET_SIZE))
     {
         // subLoop can replenish audio during a send. Give queued video the
         // next turn after audio so a continuous PCM backlog cannot starve it.
-        if (audioReady && (!videoReady || !hdmiCdcLastPacketWasAudio))
+        if (drumChanged)
+        {
+            // Drop old samples across enable changes and explicitly mute the
+            // Pico when sampling stops, even when no video is being sent.
+            hdmiCdcSpecDrumRead = 0;
+            hdmiCdcSpecDrumWrite = 0;
+            hdmiCdcSpecDrumCount = 0;
+            hdmiCdcSpecDrumStreaming = drumEnabled;
+            hdmiCdcOutputPacket[0] = CDC_SPECDRUM_ENABLE_ADDRESS & 0xFF;
+            hdmiCdcOutputPacket[1] = CDC_SPECDRUM_ENABLE_ADDRESS >> 8;
+            hdmiCdcOutputPacket[2] = drumEnabled ? 1 : 0;
+            hdmiCdcOutputPacket[3] = 0;
+            const uint32_t terminator = 0x0000FFFF;
+            __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
+            hdmiCdcLastPacketWasAudio = true;
+        } else if ((audioReady || drumReady) && (!videoReady || !hdmiCdcLastPacketWasAudio))
         {
             // One header plus 60 PCM bytes, rather than one padded packet per
             // changed level. Sampling continues even while CDC is backpressured.
-            hdmiCdcOutputPacket[0] = CDC_AUDIO_BLOCK_ADDRESS & 0xFF;
-            hdmiCdcOutputPacket[1] = CDC_AUDIO_BLOCK_ADDRESS >> 8;
+            // Alternate the audio sources as well as giving video its turn.
+            const bool sendSpecDrum = drumReady && (!audioReady || !hdmiCdcLastAudioWasSpecDrum);
+            const uint16_t address = sendSpecDrum ? CDC_SPECDRUM_BLOCK_ADDRESS : CDC_AUDIO_BLOCK_ADDRESS;
+            const uint8_t* const audioBuffer = sendSpecDrum ? hdmiCdcSpecDrumBuffer : hdmiCdcAudioBuffer;
+            uint16_t& audioRead = sendSpecDrum ? hdmiCdcSpecDrumRead : hdmiCdcAudioRead;
+            uint16_t& audioCount = sendSpecDrum ? hdmiCdcSpecDrumCount : hdmiCdcAudioCount;
+            hdmiCdcOutputPacket[0] = address & 0xFF;
+            hdmiCdcOutputPacket[1] = address >> 8;
             hdmiCdcOutputPacket[2] = CDC_AUDIO_BLOCK_SAMPLES;
             hdmiCdcOutputPacket[3] = 0x00;
-            const size_t first = CDC_AUDIO_BUFFER_SIZE - hdmiCdcAudioRead;
+            const size_t first = CDC_AUDIO_BUFFER_SIZE - audioRead;
             if (first >= CDC_AUDIO_BLOCK_SAMPLES)
             {
                 // Copy the whole PCM block directly when it does not wrap.
-                memcpy(hdmiCdcOutputPacket + 4, hdmiCdcAudioBuffer + hdmiCdcAudioRead,
+                memcpy(hdmiCdcOutputPacket + 4, audioBuffer + audioRead,
                     CDC_AUDIO_BLOCK_SAMPLES);
-            } else if ((hdmiCdcAudioRead & 3) == 0) {
+            } else if ((audioRead & 3) == 0) {
                 // Normal packet reads remain word aligned. Keep wrapped
                 // copies word-sized too; overflow-discard offsets fall back
                 // to the general byte-aligned copy below.
-                size_t offset = hdmiCdcAudioRead;
+                size_t offset = audioRead;
                 #pragma GCC unroll 15
                 for (size_t i = 0; i < CDC_AUDIO_BLOCK_SAMPLES; i += 4)
                 {
                     uint32_t samples;
-                    __builtin_memcpy(&samples, hdmiCdcAudioBuffer + offset, sizeof(samples));
+                    __builtin_memcpy(&samples, audioBuffer + offset, sizeof(samples));
                     __builtin_memcpy(hdmiCdcOutputPacket + 4 + i, &samples, sizeof(samples));
                     offset = (offset + 4) & (CDC_AUDIO_BUFFER_SIZE - 1);
                 }
             } else {
                 // Split an unaligned wrapped block between ring end and start.
-                memcpy(hdmiCdcOutputPacket + 4, hdmiCdcAudioBuffer + hdmiCdcAudioRead, first);
-                memcpy(hdmiCdcOutputPacket + 4 + first, hdmiCdcAudioBuffer,
+                memcpy(hdmiCdcOutputPacket + 4, audioBuffer + audioRead, first);
+                memcpy(hdmiCdcOutputPacket + 4 + first, audioBuffer,
                     CDC_AUDIO_BLOCK_SAMPLES - first);
             }
             // Consume all 60 samples once the packet owns a copy of them.
-            hdmiCdcAudioRead = (hdmiCdcAudioRead + CDC_AUDIO_BLOCK_SAMPLES) &
+            audioRead = (audioRead + CDC_AUDIO_BLOCK_SAMPLES) &
                 (CDC_AUDIO_BUFFER_SIZE - 1);
-            hdmiCdcAudioCount -= CDC_AUDIO_BLOCK_SAMPLES;
+            audioCount -= CDC_AUDIO_BLOCK_SAMPLES;
             hdmiCdcLastPacketWasAudio = true;
-            hdmiCdcWritePacket();
-            return;
-        }
-        // Free the first record before entering the encoder so a full ring
-        // can accept GPIO-captured writes throughout packet construction.
-        const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
-        const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
-        const volatile HdmiCdcCommand* command =
-            reinterpret_cast<const volatile HdmiCdcCommand*>(input);
-        const uint32_t captured = command->address | (uint32_t)command->data << 16;
-        input += 3;
-        if (input == (start + CDC_BUFFER_SIZE))
-        {
-            input = start;
-        }
-        hdmiCdcBuffer.setReadPointer(input);
-        remainingBytes -= 3;
-        // Send an isolated command directly. Frame markers still go through
-        // the encoder so their timing state is updated before transmission.
-        if ((remainingBytes == 0) && ((captured & 0xFFFF) != CDC_FRAME_MARKER_ADDRESS))
-        {
-            __builtin_memcpy(hdmiCdcOutputPacket, &captured, sizeof(captured));
-            const uint32_t terminator = 0x0000FFFF;
-            __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
+            hdmiCdcLastAudioWasSpecDrum = sendSpecDrum;
         } else {
-            hdmiCdcPackVideoPacket(captured, remainingBytes);
+            // Free the first record before entering the encoder so a full ring
+            // can accept GPIO-captured writes throughout packet construction.
+            const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
+            const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
+            const volatile HdmiCdcCommand* command =
+                reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+            const uint32_t captured = command->address | (uint32_t)command->data << 16;
+            input += 3;
+            if (input == (start + CDC_BUFFER_SIZE))
+            {
+                input = start;
+            }
+            hdmiCdcBuffer.setReadPointer(input);
+            remainingBytes -= 3;
+            // Send an isolated command directly. Frame markers still go through
+            // the encoder so their timing state is updated before transmission.
+            if ((remainingBytes == 0) && ((captured & 0xFFFF) != CDC_FRAME_MARKER_ADDRESS))
+            {
+                __builtin_memcpy(hdmiCdcOutputPacket, &captured, sizeof(captured));
+                const uint32_t terminator = 0x0000FFFF;
+                __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
+            } else {
+                hdmiCdcPackVideoPacket(captured, remainingBytes);
+            }
+            // Hand the completed video packet to the byte-wise USB sender.
+            hdmiCdcLastPacketWasAudio = false;
         }
-        // Hand the completed video packet to the byte-wise USB sender.
-        hdmiCdcLastPacketWasAudio = false;
         hdmiCdcWritePacket();
     }
 }
@@ -3138,6 +3209,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     divMmcState.bankRom01Locked = false;
     spectrumAyReg = 0x00;
 #ifdef HDMI_CDC_OUTPUT
+    specDrumEnabled = false;
     hdmiCdcUlaPlusRegister = 0;
     hdmiCdcUlaPlusMode = 0;
     memset((void*)hdmiCdcUlaPlusPalette, 0,
@@ -3156,6 +3228,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     // Reset the USB detection state
     mousePresent = false;
     joystickPresent = false;
+    usbFsInserted = false;
 
     // Reset the SD SPI state
     resetSdSpi();
@@ -3336,6 +3409,14 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
                 printerEnabled = true;
             }
         }
+
+#ifdef HDMI_CDC_OUTPUT
+        // If SpecDrum is present, then enable
+        if (specDrumPresent)
+        {
+            specDrumEnabled = true;
+        }
+#endif
 
         // Disable 128K paging via bootstrap, when enabled
         if (menuDisable128k && !isDeviceDisabled)
@@ -5418,6 +5499,14 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                         mf128ActiveNMI = false;
                     }
                     break;
+#ifdef HDMI_CDC_OUTPUT
+                case 0xdf :
+                    if (specDrumEnabled)
+                    {
+                        specDrumData = data;
+                    }
+                    break;
+#endif
                 case 0xe3 :
                     if (isDivMmcSelected())
                     {

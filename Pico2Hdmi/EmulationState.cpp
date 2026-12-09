@@ -126,6 +126,8 @@ void resetMachineState() {
   machineState.ula.beeperHighPass = 0;
   machineState.ula.beeperLowPass = 0;
 
+  machineState.specDrum = {};
+
   machineState.ulaPlus.selectedRegister = 0;
   machineState.ulaPlus.modeRegister = kUlaPlusModeGroup;
   machineState.ulaPlus.mode = 0;
@@ -165,6 +167,30 @@ void queueBeeperSample(uint8_t sample) {
   ula.beeperSampleWrite =
       (ula.beeperSampleWrite + 1) & (kBeeperSampleQueueSize - 1);
   ++ula.beeperSampleCount;
+}
+
+void setSpecDrumEnabled(bool enabled) {
+  if (machineState.specDrum.enabled != enabled) {
+    machineState.specDrum = {};
+    machineState.specDrum.enabled = enabled;
+  }
+}
+
+void queueSpecDrumSample(uint8_t sample) {
+  SpecDrumState &drum = machineState.specDrum;
+  if (drum.enabled) {
+    if (drum.sampleCount == kSpecDrumSampleQueueSize) {
+      drum.sampleRead =
+          (drum.sampleRead + 1) & (kSpecDrumSampleQueueSize - 1);
+      --drum.sampleCount;
+      ++drum.sampleOverflows;
+    }
+
+    drum.samples[drum.sampleWrite] = sample;
+    drum.sampleWrite =
+        (drum.sampleWrite + 1) & (kSpecDrumSampleQueueSize - 1);
+    ++drum.sampleCount;
+  }
 }
 
 bool applyCommand(uint16_t address, uint8_t data) {

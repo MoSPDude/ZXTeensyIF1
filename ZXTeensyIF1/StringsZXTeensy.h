@@ -36,7 +36,10 @@ typedef enum {
     STRING_ENABLE_UART,
     STRING_ENABLE_ELEMENT_REGISTERS,
     STRING_ENABLE_MODEM,
+#ifdef HDMI_CDC_OUTPUT
     STRING_ENABLE_HDMI_TIMEX,
+    STRING_ENABLE_SPEC_DRUM,
+#endif
     STRING_UPDATE_RTC_WIFI_NTP,
     STRING_SET_NTP_TZ,
     STRING_WIFI_NTP_WAITING,
@@ -214,7 +217,10 @@ static const char* const PROGMEM MENU_STRINGS[] = {
     "Enable ESP-01S UART",
     "   Enable eLeMeNt ZX registers",
     "   Enable VTX5000",
+#ifdef HDMI_CDC_OUTPUT
     "Enable HDMI Timex port 0xFF",
+    "Enable SpecDrum",
+#endif
     "Update RTC from WiFi NTP",
     "   Set WiFi NTP timezone",
     " > Waiting for WiFi NTP",

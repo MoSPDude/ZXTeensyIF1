@@ -39,6 +39,26 @@ constexpr int32_t kBeeperLowPassCoefficient = 24885;
 constexpr int32_t kEarLevel = 112 * 55;
 constexpr int32_t kMicLevel = 112 * 14;
 
+// Approximate the original ZN428/TL084 output topology: two low-pass sections,
+// then 1 uF coupling into 100 kohm through 680 ohm to remove DC at 1.58 Hz.
+// Retain drum transients with four 11.668 kHz poles (about 4.87 kHz overall
+// -3 dB at 44.1 kHz), equivalent to equal 6k2/2n2 RC sections.
+// NOTE: The R. Koning schematic labels only one filter capacitor as 0.01 uF.
+// The reconstruction response is provisional; assuming four equal 10 nF
+// capacitors suppressed the hi-hat body with an overall corner near 1.1 kHz.
+// https://worldofspectrum.net/pub/sinclair/technical-docs/CheetahSpecDrum_Schematics.gif
+constexpr int32_t kSpecDrumCoefficientShift = 30;
+constexpr int32_t kSpecDrumLowPassCoefficient = 487389210;
+constexpr int32_t kSpecDrumCouplingCoefficient = 120904;
+// Give a full DAC excursion an 8192-unit PCM span, including the output load.
+// The original external amplifier provides no fixed gain relative to the ULA.
+constexpr int32_t kSpecDrumLevel = 8192 * 100000 / 100680;
+constexpr int32_t kSpecDrumSampleScale = (kSpecDrumLevel * 65536) / 255;
+// The factory kit reserves DAC headroom for three summed drums. Raise the
+// external source by 12 dB so quieter instruments remain audible beside ULA
+// sync clicks. Apply gain after filtering to retain safe Q16 state headroom.
+constexpr int32_t kSpecDrumGain = 4;
+
 uint16_t tonePeriod(const uint8_t *registers, size_t channel) {
   uint16_t period =
       static_cast<uint16_t>(registers[channel * 2]) |
@@ -208,6 +228,58 @@ int32_t __not_in_flash_func(renderBeeper)(UlaState &ula) {
   return filterBeeper(ula, input);
 }
 
+inline int32_t filterSpecDrumPole(int32_t input, int32_t &state,
+                                 int32_t coefficient) {
+  // Trapezoidal integration preserves the analogue RC time constant without
+  // the extra high-frequency gain of a simple exponential smoothing filter.
+  const int32_t delta = scaleFixedTowardZero(
+      static_cast<int64_t>(input - state) * coefficient,
+      kSpecDrumCoefficientShift);
+  const int32_t output = state + delta;
+  state = output + delta;
+  return output;
+}
+
+int32_t __not_in_flash_func(renderSpecDrum)(SpecDrumState &drum) {
+  int32_t output = 0;
+  if (drum.enabled) {
+    if (!drum.sampleReady && drum.sampleCount >= kSpecDrumSamplePrefill) {
+      drum.sampleReady = true;
+    }
+    if (drum.sampleReady && drum.sampleCount == 0) {
+      drum.sampleReady = false;
+      ++drum.sampleUnderflows;
+    }
+    if (drum.sampleReady) {
+      drum.sample = drum.samples[drum.sampleRead];
+      drum.sampleRead = (drum.sampleRead + 1) & (kSpecDrumSampleQueueSize - 1);
+      --drum.sampleCount;
+    }
+
+    if (drum.sampleReady || drum.filterReady) {
+      int32_t filtered = drum.sample * kSpecDrumSampleScale;
+      if (!drum.filterReady) {
+        // Start from the held DAC level, without imposing a PCM midpoint or
+        // injecting an artificial coupling transient when the stream begins.
+        for (int32_t &pole : drum.lowPass) {
+          pole = filtered;
+        }
+        drum.coupling = filtered;
+        drum.filterReady = true;
+      }
+      for (int32_t &pole : drum.lowPass) {
+        filtered = filterSpecDrumPole(filtered, pole,
+                                     kSpecDrumLowPassCoefficient);
+      }
+      const int32_t dc = filterSpecDrumPole(filtered, drum.coupling,
+                                           kSpecDrumCouplingCoefficient);
+      output = scaleFixedTowardZero(
+          static_cast<int64_t>(filtered - dc) * kSpecDrumGain, 16);
+    }
+  }
+  return output;
+}
+
 }  // namespace
 
 StereoSample __not_in_flash_func(renderAudioSample)() {
@@ -237,6 +309,12 @@ StereoSample __not_in_flash_func(renderAudioSample)() {
   const int32_t beeper = renderBeeper(machineState.ula);
   left += beeper;
   right += beeper;
+
+  // Mix the separately reconstructed external DAC at unity gain. Retain
+  // headroom in 32 bits and saturate only the final HDMI PCM output.
+  const int32_t specDrum = renderSpecDrum(machineState.specDrum);
+  left += specDrum;
+  right += specDrum;
 
   return {clampSample(left), clampSample(right)};
 }

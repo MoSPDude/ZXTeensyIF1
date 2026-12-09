@@ -16,8 +16,12 @@ constexpr size_t kUlaPlusPaletteSize = 64;
 constexpr size_t kAyRegisterCount = 16;
 constexpr size_t kBeeperSampleQueueSize = 2048;
 constexpr size_t kBeeperSamplePrefill = 120;  // Two USB blocks, about 2.7 ms.
+constexpr size_t kSpecDrumSampleQueueSize = 2048;
+constexpr size_t kSpecDrumSamplePrefill = 120;
 static_assert((kBeeperSampleQueueSize & (kBeeperSampleQueueSize - 1)) == 0,
               "Beeper sample queue size must be a power of two");
+static_assert((kSpecDrumSampleQueueSize & (kSpecDrumSampleQueueSize - 1)) == 0,
+              "SpecDrum sample queue size must be a power of two");
 
 struct UlaState {
   uint8_t portValue;
@@ -47,6 +51,23 @@ struct UlaPlusState {
   uint16_t paletteRgb565[kUlaPlusPaletteSize];
 };
 
+// The external DAC has its own buffering and analogue output stage. Keep its
+// DC coupling and reconstruction filter separate from the Spectrum speaker.
+struct SpecDrumState {
+  bool enabled;
+  bool sampleReady;
+  bool filterReady;
+  uint8_t sample;
+  uint8_t samples[kSpecDrumSampleQueueSize];
+  uint16_t sampleRead;
+  uint16_t sampleWrite;
+  uint16_t sampleCount;
+  uint32_t sampleOverflows;
+  uint32_t sampleUnderflows;
+  int32_t lowPass[4];
+  int32_t coupling;
+};
+
 struct TimexState {
   uint8_t mode;
   uint8_t colour;
@@ -74,6 +95,7 @@ struct MachineState {
   uint8_t displayFile[kScreenCount][kDisplayMemorySize];
   uint8_t memoryControl;
   UlaState ula;
+  SpecDrumState specDrum;
   UlaPlusState ulaPlus;
   TimexState timex;
   AyState ay;
@@ -93,6 +115,11 @@ void resetMachineState();
 
 // Queue one 44.1 kHz unsigned PCM sample: 0 is both low, 255 is both high.
 void queueBeeperSample(uint8_t sample);
+
+// Enable changes discard pending DAC audio so disabled or restarted streams
+// cannot replay stale samples. All audio state is owned by core 0.
+void setSpecDrumEnabled(bool enabled);
+void queueSpecDrumSample(uint8_t sample);
 
 // Apply one decoded write. Returns false only for an address (or reset value)
 // that is not part of the documented protocol.

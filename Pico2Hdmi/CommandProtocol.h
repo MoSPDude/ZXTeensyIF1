@@ -11,6 +11,7 @@ struct ProtocolCounters {
   uint32_t unknownCommands;
   uint32_t framingErrors;
   uint32_t audioSamples;
+  uint32_t specDrumSamples;
 };
 
 // Volatile keeps these symbols useful in a debugger without adding output to
@@ -31,7 +32,7 @@ class CommandParser {
     kMessage,
     kIncrementalData,
     kIncrementalEscape,
-    kBeeperPcmData,
+    kPcmData,
   };
 
   static constexpr uint8_t kMessageSize = 4;
@@ -41,7 +42,8 @@ class CommandParser {
   int16_t incrementalAddressStep_ = 1;
   uint8_t incrementalData_ = 0;
   uint8_t ulaPlusSelectedRegister_ = 0;
-  uint8_t beeperPcmRemaining_ = 0;
+  uint8_t pcmRemaining_ = 0;
+  bool pcmSpecDrum_ = false;
   State state_ = State::kMessage;
 };
 

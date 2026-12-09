@@ -127,7 +127,10 @@ typedef enum {
     SETTING_ACTION_CLEAR_PRINTER,
     SETTING_ACTION_IN_GAME_TOGGLE_IF1,
     SETTING_ACTION_IN_GAME_TOGGLE_PRINTER,
+#ifdef HDMI_CDC_OUTPUT
     SETTING_ACTION_TOGGLE_HDMI_TIMEX,
+    SETTING_ACTION_TOGGLE_SPEC_DRUM,
+#endif
     SETTING_ACTION_UNLOCK_DRIVES,
     SETTING_ACTION_OPEN_FILE_MANAGER,
     SETTING_ACTION_OPEN_ABOUT = 0xF3,
@@ -991,6 +994,8 @@ char* menuGenerateInGameSettings(char* ptr)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_HDMI_TIMEX,
             ptr, MENU_STRINGS[STRING_ENABLE_HDMI_TIMEX], hdmiCdcTimexEnabled);
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_SPEC_DRUM,
+            ptr, MENU_STRINGS[STRING_ENABLE_SPEC_DRUM], specDrumEnabled);
     }
 #endif
     if (interface1Present && divMmcState.present)
@@ -2190,6 +2195,8 @@ char* menuGenerateSettings(char* ptr)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_HDMI_TIMEX,
             ptr, MENU_STRINGS[STRING_ENABLE_HDMI_TIMEX], hdmiCdcTimexEnabled);
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_SPEC_DRUM,
+            ptr, MENU_STRINGS[STRING_ENABLE_SPEC_DRUM], specDrumPresent);
     }
 #endif
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC,
@@ -2917,6 +2924,22 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                     {
                         hdmiCdcTimexEnabled = !hdmiCdcTimexEnabled;
                         hdmiCdcTimexControlValid &= hdmiCdcTimexEnabled;
+                        menuConfigChanged = true;
+                    }
+                    break;
+                case SETTING_ACTION_TOGGLE_SPEC_DRUM :
+                    if (hdmiCdcConnected)
+                    {
+                        if (menuIsInGameMenu())
+                        {
+                            specDrumEnabled = !specDrumEnabled;
+                            if (!specDrumEnabled)
+                            {
+                                specDrumData = 0x80;
+                            }
+                        } else {
+                            specDrumPresent = !specDrumPresent;
+                        }
                         menuConfigChanged = true;
                     }
                     break;
@@ -3938,6 +3961,7 @@ FLASHMEM void menuClearConfiguration()
     menuDisable128k = false;
 #ifdef HDMI_CDC_OUTPUT
     hdmiCdcTimexEnabled = true;
+    specDrumPresent = false;
 #endif
     memset(&cfgData, 0, sizeof(cfgData));
     strcpy(cfgData.divMmcSdaPath, "/");
@@ -4119,6 +4143,13 @@ FLASHMEM __attribute__((noinline)) void menuLoadConfiguration(const char* cfgCfg
                             (slot < STATE_POKE_SLOT)) ? slot : 0;
                         ++count;
                     }
+#ifdef HDMI_CDC_OUTPUT
+                    else if (strncmp("specDrumPresent = ", cfgPtr, 18) == 0)
+                    {
+                        specDrumPresent = ((cfgPtr[18] == '1') ? true : false);
+                        ++count;
+                    }
+#endif
                     break;
                 case 'u' :
                     if (strncmp("uartPresent = ", cfgPtr, 14) == 0)
@@ -4241,6 +4272,7 @@ FLASHMEM __attribute__((noinline)) void menuSaveConfiguration()
             cfgFile.printf("menuDisable128k = %0d\n", menuDisable128k);
 #ifdef HDMI_CDC_OUTPUT
             cfgFile.printf("hdmiCdcTimexEnabled = %0d\n", hdmiCdcTimexEnabled);
+            cfgFile.printf("specDrumPresent = %0d\n", specDrumPresent);
 #endif
             cfgFile.printf("cfgName = %s\n", cfgData.cfgName);
             cfgFile.printf("romName = %s\n", cfgData.romName);
