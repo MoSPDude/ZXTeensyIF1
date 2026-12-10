@@ -607,13 +607,13 @@ The following ports are decoded by the Teensy,
 | 0x7C3B | W | General ZXi register select | When eLeMeNt ZX registers are enabled |
 | 0x7D3B | R/W | General ZXi register data | When eLeMeNt ZX registers are enabled - UART speed read and receive FIFO clear |
 | 0xXX3F | R | Multiface 128 page out | Returns bit 7 as the Current Screen |
-| 0xXX3F | W | Multiface 128 disable | |
+| 0xXX3F | W | Multiface 128 disable, and SpecDrum data | |
 | 0xXX7B | R | LPRINT III page out | Returns status |
 | 0xXX7B | W | LPRINT III data with strobe | |
 | 0xXX7F | R/W | VTX5000 data | |
 | 0xXXBF | R | Multiface 128 page in | Returns bit 7 as the Current Screen |
 | 0xXXBF | W | Multiface 128 NMI clear | Menu ROM RAM banking |
-| 0xXXDF | W | SpecDrum data, for HDMI over USB Serial | |
+| 0xXXDF | W | SpecDrum data | |
 | 0xFADF | R | Kempston mouse buttons | |
 | 0xFBDF | R | Kempston mouse X axis | |
 | 0xFFDF | R | Kempston mouse Y axis | |

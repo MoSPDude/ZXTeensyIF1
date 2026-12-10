@@ -5459,6 +5459,13 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                         divMmcState.romEnabled = (divMmcState.enabled && divMmcState.romPresent);
                         interface1Enabled = (interface1Present && !divMmcState.enabled);
                     }
+#ifdef HDMI_CDC_OUTPUT
+                    // SpecDrum port alias used by the EsxDOS version
+                    if (specDrumEnabled)
+                    {
+                        specDrumData = data;
+                    }
+#endif
                     break;
                 case 0x7b :
                     if (lprintEnabled)
