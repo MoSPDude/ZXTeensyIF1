@@ -55,7 +55,7 @@ From the ZXTeensyIF1 repository root:
 ```
 
 The flashable artifact is `build/Pico2Hdmi/Pico2Hdmi.ino.uf2`. The repository copy
-is `Pico2Hdmi/Pico2Hdmi.ino.uf2`.
+is moved to `PICOHDMI.uf2`.
 
 Adafruit DVI HSTX 2.1.0 emits a default-pinout warning while compiling its own
 source even though this sketch explicitly uses `ADAFRUIT_HSTXDVIBELL_CFG`. The

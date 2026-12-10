@@ -236,7 +236,7 @@ I started using it in July 2026, and since then it has helped,
         * SCREEN.SCR (6912-byte active Spectrum screen for load preview)
         * (Additional saved state files for the save slot)
     * MENU.ROM
-    * MF128.ROM (MD5SUM: ca8c9d97c8aedd718d1081fad2e3af8d)
+    * MF128.ROM (Optional, MD5SUM: ca8c9d97c8aedd718d1081fad2e3af8d)
     * GENIE128.ROM (MD5SUM: b942f2e658d15da9747791a15a9a110d)
         * Genie 128K disassembler Multiface 128 RAM image
     * ESXMMC.BIN (MD5SUM: fa50b0258e52b8d72bd83cc2fb6e1013)
@@ -255,6 +255,7 @@ I started using it in July 2026, and since then it has helped,
     * [RTC.SYS](Extras/RTC.SYS) (Optional, for RTC access)
     * (Other ESXDOS files)
 * ZXTEENSY.HEX (Optional, firmware update)
+* PICOHDMI.UF2 (Optional, Pico 2 update)
 
 ## Using the Menu ROM
 
@@ -343,22 +344,20 @@ a ZXC3 Flash cartridge.
       Keep the power on until the update finishes and the Spectrum resets.
       See [Updating the firmware](USER_GUIDE.md#updating-the-firmware).
 * Pico 2 for HDMI A/V output
-    * On PC, hold BOOTSEL and connect the Pico 2, then copy `Pico2Hdmi/Pico2Hdmi.ino.uf2` to the "RP2350" drive
-    * On ZXTeensyIF1, copy `Pico2Hdmi.ino.uf2` to the SD card, then hold
-      BOOTSEL and power on (or connect the Pico 2) into the Menu ROM
+    * On PC, hold BOOTSEL and connect the Pico 2, then copy `PICOHDMI.uf2` to the "RP2350" drive
+    * On ZXTeensyIF1, copy `PICOHDMI.uf2` to the SD card, then hold
+      BOOTSEL and power on (or connect the Pico 2) into the Menu ROM. Wait a minute until
+      the Pico 2 restarts and HDMI output returns.
 
 ### Build information
 
-The committed `ZXTEENSY.hex` and `Pico2Hdmi/Pico2Hdmi.ino.uf2` were built with
-`--clean` on 9th December 2026 using Arduino CLI 1.2.0 and these board packages:
+The committed `ZXTEENSY.hex` and `PICOHDMI.uf2` were built using Arduino CLI 1.2.0 and these board packages:
+The Teensy image is compiled with `HDMI_CDC_OUTPUT`and `HDMI_CDC_ULA_128K` enabled for 128K ULA timing.
 
 | Firmware | Board package | Version | GCC version |
 | --- | --- | --- | --- |
 | ZXTeensyIF1 | Teensy (`teensy:avr`) | 1.62.0 | 15.2.1 |
 | Pico2Hdmi | Earle Philhower's Arduino-Pico (`rp2040:rp2040`) | 6.4.0 | 16.1.0 |
-
-The Teensy image contains firmware version `20261209`, with `HDMI_CDC_OUTPUT`
-and `HDMI_CDC_ULA_128K` enabled for 128K ULA timing.
 
 Arduino selected the following library versions for those builds:
 
