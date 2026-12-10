@@ -21,7 +21,8 @@
 
 namespace {
 
-constexpr size_t kAudioServiceBatch = 64;  // Must be a multiple of four.
+constexpr size_t kAudioServiceBatch = 16;  // Must be a multiple of four.
+constexpr size_t kAudioBatchesPerService = 4;
 constexpr size_t kAudioQueueTargetFrames = 256;  // About 5.8 ms at 44.1 kHz.
 constexpr size_t kUsbPacketSize = 64;
 constexpr size_t kUsbPacketsPerService = 4;
@@ -181,6 +182,16 @@ void drainUsbInput() {
   }
 }
 
+void serviceQueuedAudio() {
+  // Retain up to 64 frames of catch-up after expensive video packets, while
+  // giving USB a drain between every 16-frame synthesis/encoding batch.
+  size_t batches = 0;
+  while (batches < kAudioBatchesPerService && serviceAudio() != 0) {
+    ++batches;
+    drainUsbInput();
+  }
+}
+
 void serviceUsbCommands() {
   // The experimental Teensy sender pads every transmission to one complete
   // full-speed CDC packet. Retain a partial packet until all 64 bytes arrive.
@@ -196,9 +207,12 @@ void serviceUsbCommands() {
         (usbStagingTail + kUsbPacketSize) & (kUsbStagingBufferSize - 1);
     usbStagingCount -= kUsbPacketSize;
     ++packets;
+    // Re-arm reception before mixing or parsing another packet. TinyUSB's
+    // 256-byte FIFO must keep draining even while the staging ring has data.
+    drainUsbInput();
     // Keep audio queued when one compressed packet expands into thousands
     // of screen writes before the next USB service pass.
-    serviceAudio();
+    serviceQueuedAudio();
   }
 }
 
@@ -273,11 +287,10 @@ void loop1() {
 void loop() {
   // Core 1 handles HSTX scanline interrupts. Core 0 keeps HDMI audio queued
   // while draining and applying every USB command already staged in RAM.
-  serviceAudio();
   drainUsbInput();
-  serviceAudio();
   serviceUsbCommands();
-  serviceAudio();
+  drainUsbInput();
+  serviceQueuedAudio();
   if (usbStagingCount == 0 && Serial.available() == 0) {
     zx::serviceRasterRecovery(time_us_32());
   }

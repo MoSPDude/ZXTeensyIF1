@@ -104,6 +104,8 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xFC00`-`0xFCFF` | 1 | Raster timestamp metadata; address low byte is timestamp bits 7-0 and data is bits 15-8 |
 | `0xFD00`-`0xFD7F` | 1 | Timed border change; address bits 6-0 give horizontal phase 0-127, data bits 2-0 give colour |
 | `0xFF3B` | 1 | ULAplus data |
+| `0xFFF6` | 1-255 | Held beeper PCM; data is the sample value, fourth byte is its duration in samples |
+| `0xFFF7` | 1-255 | Held SpecDrum PCM; data is the DAC value, fourth byte is its duration in samples |
 | `0xFFF8` | 1 | SpecDrum stream enable (`1`) or disable (`0`); flags must be zero |
 | `0xFFF9` | 1-60 | SpecDrum PCM block; data is the following raw sample count, flags must be zero |
 | `0xFFFA` | 1-60 | Beeper PCM block; data is the following raw sample count, flags must be zero |
@@ -116,7 +118,7 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 
 ### Status/extension flags
 
-The status/extension bits are:
+Except for held PCM commands `FFF6`/`FFF7`, the status/extension bits are:
 
 | Bit | Meaning |
 | ---: | --- |
@@ -200,9 +202,26 @@ The SpecDrum sender has its own 256-byte ring and the Pico its own 2048-byte
 ring, with the same 120-sample prefill as the beeper. Empty receive queues hold
 their last DAC level while refilling, allowing the analogue filter to settle.
 Both audio sources take alternate audio turns, with queued video getting the
-turn between audio packets. `hdmiCdcSpecDrumOverflows`,
+turn between full PCM packets. Held audio can share its turn with video.
+`hdmiCdcSpecDrumOverflows`,
 `machineState.specDrum.sampleOverflows`/`sampleUnderflows`, and
 `protocolCounters.specDrumSamples` expose diagnostics without printing on CDC.
+
+When all 60 samples in an audio block are identical, the Teensy replaces the
+64-byte PCM block with one four-byte held-sample command. `F7 FF 80 3C` means
+60 SpecDrum samples at DAC code `80`; `F6 FF 00 3C` means 60 beeper samples at
+zero. The fourth byte is a duration from 1 to 255, not extension flags; zero
+is a framing error. Every sample value is valid, including `B6` and `FF`.
+Neither stream assumes a special silence code. The Pico queues exactly that
+many samples and continues running the normal filters, preserving timing,
+prefill and DC decay across raw and held blocks.
+
+Queued video follows immediately after the four-byte command, using the
+remaining 60 bytes with the normal runs, escaping and packet terminator.
+This reclaims 93.75% of a held audio block's packet space during video traffic.
+The USB transport still sends complete 64-byte packets; a held-only packet is
+padded normally. Changing audio retains the raw PCM format. Update both boards
+before using held-sample compression; older Pico firmware cannot decode it.
 
 The reset message is `FF FF FF 00`. It clears all display files and restores
 the ULA, ULAplus, Timex, AY, and beeper state without resetting protocol
@@ -376,11 +395,33 @@ published by the Pico.
 
 Adafruit DVI HSTX inserts HDMI data islands and accepts interleaved signed
 16-bit stereo frames through `audioWrite()`. The foreground loop keeps a
-256-frame queue target, about 5.8 ms at 44.1 kHz, fed in bounded batches. USB
+256-frame queue target, about 5.8 ms at 44.1 kHz, fed in 16-frame batches. USB
 command parsing is limited to four packets per foreground pass so sustained
 video or beeper traffic cannot starve audio generation. Audio synthesis stays
 on core 0 with USB command application, while HSTX consumes the encoded audio
 queue from its core-1 interrupt.
+
+Core 0 drains TinyUSB before audio, after each parsed command packet, and
+between synthesis/encoding batches. Up to four batches retain the previous
+64-frame catch-up capacity without holding off reception for one long audio
+service. This matters because TinyUSB's CDC receive FIFO holds only 256 bytes,
+even though the application staging ring holds 4096 bytes. Raw PCM blocks use
+bulk ring copies and held blocks use fills, avoiding per-sample parser work.
+
+An emulated-ARM comparison of clean firmware ELFs measured the following
+executed instruction counts. These are synthetic workloads, not measurements
+of RP2350 cycles, USB throughput or HNYF2023 playback on hardware.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| Mixed AY/beeper/SpecDrum sample | 507.3 | 496.1 |
+| Raw 60-sample beeper receive block | 3631.2 | 198.2 |
+| Raw 60-sample SpecDrum receive block | 3751.2 | 162.8 |
+
+`tools/profile_pico_audio.py <before.elf> <after.elf>` checks identical PCM,
+filter state, receive queues and counters while collecting these counts.
+`tools/test_pico_usb.py` models arrivals during parsing and audio encoding,
+partial reads, staging-ring wrap, backpressure and bounded audio catch-up.
 
 At each HDMI frame boundary, the core-1 scanline interrupt uses a short, fixed
 retry window to assign completed raster buffers to alternating output fields.
@@ -434,6 +475,12 @@ starts at the first received DAC level to avoid an artificial startup transient,
 so a held code of either 0 or 128 (or any other value) produces silence after
 coupling. The unspecified input coupling pole and op-amp rail distortion are
 omitted; this is not a measured original-hardware response.
+
+The implementation scales the coefficients exactly to Q32 and uses the high
+multiply word on sample magnitudes, restoring the sign afterward. This retains
+the original truncation toward zero while avoiding multiword rounding and
+shifting in each pole. Output scaling uses an equivalent 32-bit division;
+coefficients, filter states, gain and PCM output are unchanged.
 
 The factory kit leaves headroom for three simultaneously mixed drums; sound 6,
 HIHAT C, uses only about +/-20 DAC steps. The 8192-unit PCM span for the complete

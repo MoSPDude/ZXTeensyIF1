@@ -737,6 +737,8 @@ static const uint16_t CDC_BORDER_PHASE_ADDRESS_MASK = 0xFF80;
 static const uint16_t CDC_AUDIO_BLOCK_ADDRESS = 0xFFFA;
 static const uint16_t CDC_SPECDRUM_BLOCK_ADDRESS = 0xFFF9;
 static const uint16_t CDC_SPECDRUM_ENABLE_ADDRESS = 0xFFF8;
+static const uint16_t CDC_AUDIO_REPEAT_ADDRESS = 0xFFF6;
+static const uint16_t CDC_SPECDRUM_REPEAT_ADDRESS = 0xFFF7;
 static const uint16_t CDC_TIMEX_CONTROL_ADDRESS = 0xFFFB;
 static const uint16_t CDC_ULAPLUS_SELECT_ADDRESS = 0xBF3B;
 static const uint16_t CDC_ULAPLUS_DATA_ADDRESS = 0xFF3B;
@@ -1984,7 +1986,7 @@ FASTRUN __attribute__((noinline, hot, optimize("O3"))) size_t hdmiCdcCountRepeat
 // NOTE: captured is the first command, already removed by hdmiCdcOnTick;
 // remainingBytes bounds the queued snapshot and excludes that command.
 FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPacket(
-    uint32_t captured, size_t remainingBytes)
+    uint32_t captured, size_t remainingBytes, size_t outputSize)
 {
     // Captured commands are complete three-byte records, so each record
     // is contiguous even when the read cursor reaches the ring boundary.
@@ -1992,7 +1994,6 @@ FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPack
     const volatile uint8_t* const bufferStart = hdmiCdcBuffer.getBufferPointer();
     const volatile uint8_t* const bufferEnd = bufferStart + CDC_BUFFER_SIZE;
     const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
-    size_t outputSize = 0;
     for (;;)
     {
         // Keep run arithmetic native-width; reserved addresses stop a run
@@ -2225,6 +2226,52 @@ FASTRUN void hdmiCdcOnTick()
             audioCount -= CDC_AUDIO_BLOCK_SAMPLES;
             hdmiCdcLastPacketWasAudio = true;
             hdmiCdcLastAudioWasSpecDrum = sendSpecDrum;
+            // Encode held levels with their full duration, reclaiming the
+            // remaining packet space for captured video without assuming a
+            // silence midpoint or changing the reconstructed audio waveform.
+            const uint8_t heldSample = hdmiCdcOutputPacket[4];
+            const uint32_t repeated = (uint32_t)heldSample * 0x01010101u;
+            bool held = true;
+            for (size_t i = 4; i < CDC_PACKET_SIZE; i += 4)
+            {
+                uint32_t samples;
+                __builtin_memcpy(&samples, hdmiCdcOutputPacket + i, sizeof(samples));
+                if (samples != repeated)
+                {
+                    held = false;
+                    break;
+                }
+            }
+            if (held)
+            {
+                const uint16_t repeatAddress = sendSpecDrum ?
+                    CDC_SPECDRUM_REPEAT_ADDRESS : CDC_AUDIO_REPEAT_ADDRESS;
+                hdmiCdcOutputPacket[0] = repeatAddress & 0xFF;
+                hdmiCdcOutputPacket[1] = repeatAddress >> 8;
+                hdmiCdcOutputPacket[2] = heldSample;
+                hdmiCdcOutputPacket[3] = CDC_AUDIO_BLOCK_SAMPLES;
+                if (videoReady)
+                {
+                    // Publish space for GPIO capture before packing video
+                    // after the audio header, using the same queued snapshot.
+                    const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
+                    const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
+                    const volatile HdmiCdcCommand* command =
+                        reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+                    const uint32_t captured = command->address | (uint32_t)command->data << 16;
+                    input += 3;
+                    if (input == (start + CDC_BUFFER_SIZE))
+                    {
+                        input = start;
+                    }
+                    hdmiCdcBuffer.setReadPointer(input);
+                    hdmiCdcPackVideoPacket(captured, remainingBytes - 3, 4);
+                    hdmiCdcLastPacketWasAudio = false;
+                } else {
+                    const uint32_t terminator = 0x0000FFFF;
+                    __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
+                }
+            }
         } else {
             // Free the first record before entering the encoder so a full ring
             // can accept GPIO-captured writes throughout packet construction.
@@ -2248,7 +2295,7 @@ FASTRUN void hdmiCdcOnTick()
                 const uint32_t terminator = 0x0000FFFF;
                 __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
             } else {
-                hdmiCdcPackVideoPacket(captured, remainingBytes);
+                hdmiCdcPackVideoPacket(captured, remainingBytes, 0);
             }
             // Hand the completed video packet to the byte-wise USB sender.
             hdmiCdcLastPacketWasAudio = false;

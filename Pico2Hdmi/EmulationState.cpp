@@ -74,6 +74,39 @@ void restartAyEnvelope(uint8_t shape) {
   machineState.ay.envelopeHolding = false;
 }
 
+template <bool Repeat = false, size_t Size>
+inline void queuePcmSamples(uint8_t (&buffer)[Size], uint16_t &read,
+                           uint16_t &write, uint16_t &queued,
+                           uint32_t &overflows, const uint8_t *samples,
+                           uint8_t count) {
+  static_assert(Size > UINT8_MAX && (Size & (Size - 1)) == 0,
+                "PCM ring must hold a whole block and wrap with a mask");
+  if (queued + count > Size) {
+    const size_t discard = queued + count - Size;
+    read = (read + discard) & (Size - 1);
+    queued -= discard;
+    overflows += discard;
+  }
+  size_t first = Size - write;
+  if (first > count) {
+    first = count;
+  }
+  if constexpr (Repeat) {
+    memset(buffer + write, *samples, first);
+  } else {
+    memcpy(buffer + write, samples, first);
+  }
+  if (count > first) {
+    if constexpr (Repeat) {
+      memset(buffer, *samples, count - first);
+    } else {
+      memcpy(buffer, samples + first, count - first);
+    }
+  }
+  write = (write + count) & (Size - 1);
+  queued += count;
+}
+
 }  // namespace
 
 MachineState machineState;
@@ -169,6 +202,18 @@ void queueBeeperSample(uint8_t sample) {
   ++ula.beeperSampleCount;
 }
 
+void queueBeeperSamples(const uint8_t *samples, uint8_t count) {
+  UlaState &ula = machineState.ula;
+  queuePcmSamples(ula.beeperSamples, ula.beeperSampleRead, ula.beeperSampleWrite,
+                  ula.beeperSampleCount, ula.beeperSampleOverflows, samples, count);
+}
+
+void repeatBeeperSample(uint8_t sample, uint8_t count) {
+  UlaState &ula = machineState.ula;
+  queuePcmSamples<true>(ula.beeperSamples, ula.beeperSampleRead, ula.beeperSampleWrite,
+                        ula.beeperSampleCount, ula.beeperSampleOverflows, &sample, count);
+}
+
 void setSpecDrumEnabled(bool enabled) {
   if (machineState.specDrum.enabled != enabled) {
     machineState.specDrum = {};
@@ -190,6 +235,22 @@ void queueSpecDrumSample(uint8_t sample) {
     drum.sampleWrite =
         (drum.sampleWrite + 1) & (kSpecDrumSampleQueueSize - 1);
     ++drum.sampleCount;
+  }
+}
+
+void queueSpecDrumSamples(const uint8_t *samples, uint8_t count) {
+  SpecDrumState &drum = machineState.specDrum;
+  if (drum.enabled) {
+    queuePcmSamples(drum.samples, drum.sampleRead, drum.sampleWrite,
+                    drum.sampleCount, drum.sampleOverflows, samples, count);
+  }
+}
+
+void repeatSpecDrumSample(uint8_t sample, uint8_t count) {
+  SpecDrumState &drum = machineState.specDrum;
+  if (drum.enabled) {
+    queuePcmSamples<true>(drum.samples, drum.sampleRead, drum.sampleWrite,
+                          drum.sampleCount, drum.sampleOverflows, &sample, count);
   }
 }
 

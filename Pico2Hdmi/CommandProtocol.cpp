@@ -35,6 +35,13 @@ void CommandParser::pushPacket(const uint8_t *data, size_t size) {
         break;
       }
 
+      if ((data[0] == 0xf6 || data[0] == 0xf7) && data[1] == 0xff &&
+          data[3] == 0) {
+        protocolCounters.framingErrors = protocolCounters.framingErrors + 1;
+        protocolCounters.receivedBytes = protocolCounters.receivedBytes + size;
+        break;
+      }
+
       // A PCM block is packet-local, like an incremental run. Reject an
       // invalid length before any payload/filler can be parsed as commands.
       if ((data[0] == 0xfa || data[0] == 0xf9) && data[1] == 0xff &&
@@ -49,6 +56,23 @@ void CommandParser::pushPacket(const uint8_t *data, size_t size) {
         protocolCounters.framingErrors = protocolCounters.framingErrors + 1;
         protocolCounters.receivedBytes = protocolCounters.receivedBytes + size;
         break;
+      }
+      if ((data[0] == 0xfa || data[0] == 0xf9) && data[1] == 0xff) {
+        // PCM is already validated and packet-local. Copy it as a block so
+        // audio traffic leaves more core-0 time for video and USB draining.
+        const uint8_t count = data[2];
+        if (data[0] == 0xf9) {
+          queueSpecDrumSamples(data + kMessageSize, count);
+          protocolCounters.specDrumSamples = protocolCounters.specDrumSamples + count;
+        } else {
+          queueBeeperSamples(data + kMessageSize, count);
+          protocolCounters.audioSamples = protocolCounters.audioSamples + count;
+        }
+        const size_t consumed = kMessageSize + count;
+        protocolCounters.receivedBytes = protocolCounters.receivedBytes + consumed;
+        data += consumed;
+        size -= consumed;
+        continue;
       }
     }
     push(*data++);
@@ -75,6 +99,8 @@ void CommandParser::push(uint8_t byte) {
   constexpr uint16_t kBeeperPcmAddress = 0xfffa;
   constexpr uint16_t kSpecDrumPcmAddress = 0xfff9;
   constexpr uint16_t kSpecDrumEnableAddress = 0xfff8;
+  constexpr uint16_t kBeeperRepeatAddress = 0xfff6;
+  constexpr uint16_t kSpecDrumRepeatAddress = 0xfff7;
   constexpr uint8_t kAudioOnlyData = 0x00;
   constexpr uint8_t kMicMask = 0x08;
   constexpr uint8_t kEarMask = 0x10;
@@ -88,6 +114,24 @@ void CommandParser::push(uint8_t byte) {
         incrementalAddress_ = static_cast<uint16_t>(message_[0]) |
                               (static_cast<uint16_t>(message_[1]) << 8);
         const uint8_t extension = message_[3];
+        if (incrementalAddress_ == kBeeperRepeatAddress ||
+            incrementalAddress_ == kSpecDrumRepeatAddress) {
+          // Preserve elapsed sample time at any held DAC code. These four
+          // bytes leave the rest of the packet available for video commands.
+          pendingByteCount_ = 0;
+          if (extension != 0) {
+            if (incrementalAddress_ == kSpecDrumRepeatAddress) {
+              repeatSpecDrumSample(message_[2], extension);
+              protocolCounters.specDrumSamples = protocolCounters.specDrumSamples + extension;
+            } else {
+              repeatBeeperSample(message_[2], extension);
+              protocolCounters.audioSamples = protocolCounters.audioSamples + extension;
+            }
+          } else {
+            protocolCounters.framingErrors = protocolCounters.framingErrors + 1;
+          }
+          break;
+        }
         if (incrementalAddress_ == kBeeperPcmAddress ||
             incrementalAddress_ == kSpecDrumPcmAddress) {
           pendingByteCount_ = 0;

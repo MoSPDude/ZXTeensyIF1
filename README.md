@@ -385,8 +385,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:206312, data:139844, headers:9168   free for files:7771140
-   RAM1: variables:316384, code:158520, padding:5320   free for local variables:44064
+  FLASH: code:206552, data:139844, headers:8928   free for files:7771140
+   RAM1: variables:316384, code:158760, padding:5080   free for local variables:44064
    RAM2: variables:495840  free for malloc/new:28448
 ```
 
@@ -414,10 +414,12 @@ line); this setting describes the hardware ULA, including when running 48K BASIC
 The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, and AY, generating
 video and sound over HDMI. Beeper sound is averaged into packets of 44.1 kHz unsigned
 8-bit beeper PCM, and sent to the Pico. When SpecDrum is enabled, its DAC levels
-are sent in separate PCM packets. The Pico reconstructs the SpecDrum output
-through its own analogue-stage approximation and mixes it with AY and beeper
+are sent in separate PCM blocks. Held blocks for either source use a four-byte
+value-and-duration command, leaving the rest of the USB packet for video.
+The Pico reconstructs the SpecDrum output through its own analogue-stage
+approximation and mixes it with AY and beeper
 audio without halving the beeper level. Both firmware images must support the
-new SpecDrum packets; see the [protocol and filter notes](Pico2Hdmi/README.md).
+SpecDrum and held-sample packets; see the [protocol and filter notes](Pico2Hdmi/README.md).
 
 The firmware overrides the core's weak `yield()` to service HDMI during library
 waits, including USB storage and SDIO transfers. It retains the core's serial and

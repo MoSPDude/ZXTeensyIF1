@@ -115,11 +115,16 @@ void resetMachineState();
 
 // Queue one 44.1 kHz unsigned PCM sample: 0 is both low, 255 is both high.
 void queueBeeperSample(uint8_t sample);
+// Queue a packet-local PCM block without repeating per-sample ring updates.
+void queueBeeperSamples(const uint8_t *samples, uint8_t count);
+void repeatBeeperSample(uint8_t sample, uint8_t count);
 
 // Enable changes discard pending DAC audio so disabled or restarted streams
 // cannot replay stale samples. All audio state is owned by core 0.
 void setSpecDrumEnabled(bool enabled);
 void queueSpecDrumSample(uint8_t sample);
+void queueSpecDrumSamples(const uint8_t *samples, uint8_t count);
+void repeatSpecDrumSample(uint8_t sample, uint8_t count);
 
 // Apply one decoded write. Returns false only for an address (or reset value)
 // that is not part of the documented protocol.

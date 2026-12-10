@@ -50,6 +50,9 @@ constexpr int32_t kMicLevel = 112 * 14;
 constexpr int32_t kSpecDrumCoefficientShift = 30;
 constexpr int32_t kSpecDrumLowPassCoefficient = 487389210;
 constexpr int32_t kSpecDrumCouplingCoefficient = 120904;
+static_assert(kSpecDrumLowPassCoefficient < (int32_t{1} << 29) &&
+              kSpecDrumCouplingCoefficient < (int32_t{1} << 29),
+              "SpecDrum Q32 coefficients must fit in a signed word");
 // Give a full DAC excursion an 8192-unit PCM span, including the output load.
 // The original external amplifier provides no fixed gain relative to the ULA.
 constexpr int32_t kSpecDrumLevel = 8192 * 100000 / 100680;
@@ -206,7 +209,7 @@ inline int32_t filterBeeper(UlaState &ula, int32_t input) {
       static_cast<int64_t>(kBeeperLowPassCoefficient) *
           (ula.beeperHighPass - ula.beeperLowPass),
       kBeeperCoefficientShift);
-  return scaleFixedTowardZero(ula.beeperLowPass, kBeeperStateShift);
+  return ula.beeperLowPass / (int32_t{1} << kBeeperStateShift);
 }
 
 int32_t __not_in_flash_func(renderBeeper)(UlaState &ula) {
@@ -232,9 +235,18 @@ inline int32_t filterSpecDrumPole(int32_t input, int32_t &state,
                                  int32_t coefficient) {
   // Trapezoidal integration preserves the analogue RC time constant without
   // the extra high-frequency gain of a simple exponential smoothing filter.
-  const int32_t delta = scaleFixedTowardZero(
-      static_cast<int64_t>(input - state) * coefficient,
-      kSpecDrumCoefficientShift);
+  // Both coefficients are below one half. Scaling them to Q32 lets the ARM
+  // use just the high multiply word, with the same truncation toward zero.
+  const int32_t difference = input - state;
+  const uint32_t magnitude = difference < 0 ? -static_cast<uint32_t>(difference)
+                                           : static_cast<uint32_t>(difference);
+  const uint32_t scaledCoefficient =
+      static_cast<uint32_t>(coefficient) << (32 - kSpecDrumCoefficientShift);
+  int32_t delta = static_cast<int32_t>(
+      (static_cast<uint64_t>(magnitude) * scaledCoefficient) >> 32);
+  if (difference < 0) {
+    delta = -delta;
+  }
   const int32_t output = state + delta;
   state = output + delta;
   return output;
@@ -273,8 +285,7 @@ int32_t __not_in_flash_func(renderSpecDrum)(SpecDrumState &drum) {
       }
       const int32_t dc = filterSpecDrumPole(filtered, drum.coupling,
                                            kSpecDrumCouplingCoefficient);
-      output = scaleFixedTowardZero(
-          static_cast<int64_t>(filtered - dc) * kSpecDrumGain, 16);
+      output = (filtered - dc) / (65536 / kSpecDrumGain);
     }
   }
   return output;
