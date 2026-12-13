@@ -800,6 +800,7 @@ DMAMEM RingBuffer<CDC_BUFFER_SIZE> hdmiCdcBuffer;
 alignas(4) uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] = {};
 
 // Beeper over HDMI CDC
+volatile bool hdmiTapeFeedback = false;
 volatile uint8_t hdmiCdcUlaBeeper = 0;
 volatile uint8_t hdmiCdcUlaBorder = 0;
 volatile uint32_t hdmiCdcBeeperLastCycle = 0;
@@ -6351,8 +6352,34 @@ inline void isrPortReadEvent(uint32_t gpioSix)
         case 0xfe :
             if (tzxEnabled && tzxPlayer.isTapePlaying())
             {
-                uint8_t data = readData() & 0xBF;
-                writeData(data | tzxPlayer.getTapeByte());
+                const uint8_t tapeData = tzxPlayer.getTapeByte();
+                const uint8_t data = ((readData() & 0xBF) | tapeData);
+                writeData(data);
+#ifdef HDMI_CDC_OUTPUT
+                if (hdmiTapeFeedback)
+                {
+                    // Drive tape audio over HDMI as beeper sound
+                    const uint8_t previous = hdmiCdcUlaBeeper;
+                    const uint8_t levels = tapeData >> 2;
+                    if (levels != previous)
+                    {
+                        // Accumulate H:L cycle time at the previous levels only on audio
+                        // edge - keep heavy code out of the time-critical GPIO ISR
+                        const uint32_t now = ARM_DWT_CYCCNT;
+                        const uint32_t elapsed = now - hdmiCdcBeeperLastCycle;
+                        if (previous & 0x10)
+                        {
+                            hdmiCdcBeeperEarHighCycles += elapsed;
+                        }
+                        if (previous & 0x08)
+                        {
+                            hdmiCdcBeeperMicHighCycles += elapsed;
+                        }
+                        hdmiCdcUlaBeeper = levels;
+                        hdmiCdcBeeperLastCycle = now;
+                    }
+                }
+#endif
             }
             break;
         case 0xff :

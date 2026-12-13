@@ -3,9 +3,9 @@
 The Menu ROM lets you choose a Spectrum ROM, load games and snapshots, mount disk
 images, configure peripherals, and save or restore a running session.
 
-The screenshots show example files, configurations and status values. Available
-options depend on your configuration, the files on your SD card, and the
-peripherals connected to your ZXTeensyIF1.
+The screenshots show example files, configurations and status values, with the
+clock set to 13 December 2026. Available options depend on your configuration,
+the files on your SD card, and the peripherals connected to your ZXTeensyIF1.
 
 - [Opening and navigating the menu](#opening-and-navigating-the-menu)
 - [Main Menu](#main-menu)
@@ -17,6 +17,7 @@ peripherals connected to your ZXTeensyIF1.
 - [Loading a system ROM](#loading-a-system-rom)
 - [Loading a saved configuration](#loading-a-saved-configuration)
 - [Editing the configuration](#editing-the-configuration)
+- [Saving a named configuration](#saving-a-named-configuration)
 - [Setting the clock and timezone](#setting-the-clock-and-timezone)
 - [Transferring files over WiFi](#transferring-files-over-wifi)
 - [Using the In-Game Menu](#using-the-in-game-menu)
@@ -24,7 +25,7 @@ peripherals connected to your ZXTeensyIF1.
 - [Browsing a tape](#browsing-a-tape)
 - [Recording a tape](#recording-a-tape)
 - [Applying POK trainers](#applying-pok-trainers)
-- [About and diagnostics](#about-and-diagnostics)
+- [About ZXTeensyIF1](#about-zxteensyif1)
 - [Updating the firmware](#updating-the-firmware)
 
 ## Opening and navigating the menu
@@ -72,8 +73,7 @@ program.
 | **Disable and Reset** | Temporarily disables the ZXTeensyIF1 and resets the Spectrum. |
 | **About ZXTeensyIF1** | Displays the firmware version and credits, and offers firmware updates when an update file is present. |
 
-Temperature and clock information appear towards the bottom. **View debug log**
-appears when debug log information is available.
+Temperature and clock information appear towards the bottom.
 
 ## Browsing the SD card
 
@@ -212,9 +212,14 @@ the normal file browser.
    For a file, choose **Copy and Rename** to enter a new complete filename,
    including its extension, before browsing to the destination. The source
    keeps its original name and contents. You can choose the source directory
-   as the destination when the new name is different.
+   as the destination when the new name is different. This uses the same
+   [text entry controls and 32-character limit](#entering-volume-names-and-filenames)
+   as **Rename**; no extension is added automatically. **Caps Shift+Space**
+   cancels name entry and returns to the file's actions.
 
-![File actions including Copy, Move and Rename](Images/file-actions.png)
+![File actions with Copy and Rename selected](Images/file-actions.png)
+
+![Entering the complete new filename for a copy](Images/file-copy-rename.png)
 
 ![SD directory actions including Create Media and contents transfers](Images/file-directory-actions.png)
 
@@ -230,6 +235,8 @@ the normal file browser.
    shows the new filename above the source path.
 
 ![Confirming a copy to the destination directory](Images/file-paste.png)
+
+![Copy and Rename confirmation showing Games Backup.hdf above the original source path](Images/file-copy-rename-paste.png)
 
 Directories are transferred recursively, merging into any matching destination
 directories. For example, **Copy** of `dsks` into `media` creates or merges into
@@ -296,9 +303,10 @@ you save a recording to it; see [Recording a tape](#recording-a-tape).
 
 ### Entering volume names and filenames
 
-Media creation and Rename use the same text editor. The `|` marks the end of
-your text. New characters are added there; Delete removes the last character.
-The header and instructions remain visible while you type or delete.
+Media creation, **Rename**, **Copy and Rename** and **Save As Configuration**
+use the same text editor. The `|` marks the end of your text. New characters
+are added there; Delete removes the last character. The header and instructions
+remain visible while you type or delete.
 
 | Key | Action |
 |-----|--------|
@@ -308,17 +316,19 @@ The header and instructions remain visible while you type or delete.
 | **Symbol Shift+0** | Enter `_` |
 | **Symbol Shift+J** | Enter `-` |
 | **Symbol Shift+M** | Enter `.` in a filename |
-| **Caps Shift+Space** (Break) | Cancel and return to the media choices or file actions |
+| **Caps Shift+Space** (Break) | Cancel and return to the menu that opened the editor |
 
-Both name types accept letters, digits, spaces, `-` and `_`. Filenames also
-accept dots. Other characters are ignored. The volume-name limits are shown
-above; filenames accept up to 32 typed characters, including any extension you
-enter. Creation can append the image extension after that limit.
+Names accept letters, digits, spaces, `-` and `_`. Filenames and configuration
+names also accept dots. Other characters are ignored. The volume-name limits
+are shown above; filenames and configuration names accept up to 32 typed
+characters, including any extension you enter. Media creation and configuration
+saving can append their extension after that limit.
 
 Names must not begin with a space or dot, or end with a space or dot. If
 **Invalid name** appears, the current prompt is cleared so you can enter a new
-name. Enter just the filename, without a directory path: the selected directory
-determines where the image is created or the file is renamed.
+name. Enter just the name, without a directory path. Media creation and Rename
+use the selected directory; **Copy and Rename** asks you to choose a destination
+afterwards, and **Save As Configuration** always uses `ZXTEENSY/CONFIGS`.
 
 ### Renaming files
 
@@ -416,15 +426,19 @@ tick. Additional options appear beneath a peripheral when it is enabled.
 
 ![Edit Configuration, first page](Images/settings-page-1.png)
 
-The first page in this example contains the boot options, HDMI video setting,
-DivMMC configuration, floppy drives and peripheral ROMs.
+The first page in this example contains the boot options, HDMI video and audio
+settings, DivMMC configuration, floppy drives and Interface 1.
 
 | Setting or group | Purpose |
 |------------------|---------|
 | **Boot into Menu** | Opens the Main Menu at power on. |
 | **Enable In-game Menu** | Allows the ZXTeensyIF1 button to open the menu during a program. |
-| **Enable HDMI Timex port 0xFF** | Enables Timex video mode control for the connected HDMI output. |
+| **Disable 128K Paging** | Starts in 48K mode with 128K paging disabled on a supported 128K machine. |
+| **Enable Timex port over HDMI** | Enables Timex video mode control through port `0xFF` for the connected HDMI output. |
+| **Play Tape noise over HDMI** | Plays tape image loading noise through the connected HDMI output. Disabled by default. |
+| **Enable SpecDrum over HDMI** | Enables Cheetah SpecDrum sound through the connected HDMI output, including the port alias used by the EsxDOS version. |
 | **Enable DivMMC** | Enables the DivMMC interface. Its nested options control 512KB RAM, the AllRAM extension and the DivMMC ROM. |
+| **Clear MAPRAM on reset** | Clears DivMMC MAPRAM mode on ordinary resets. It does not erase DivMMC RAM contents. |
 | **Clear AllRAM on reset** | Clears the AllRAM control register on ordinary resets. It does not erase DivMMC RAM contents. |
 | **Read Only SD card** | Prevents writes through DivMMC to the physical SD card when it is mounted as a drive. |
 | **Enable +3 FDC** / **Enable B:** | Enables the floppy controller and, optionally, its second drive. |
@@ -433,8 +447,14 @@ DivMMC configuration, floppy drives and peripheral ROMs.
 | **Enable Centronics printer** | Enables printer output to files on the SD card. |
 | **Enable ZX LPRINT III** | Enables the LPRINT III printer interface when its ROM is available. |
 
-Resetting into the Main Menu always clears the AllRAM control register. Ordinary
-resets preserve it unless **Clear AllRAM on reset** is enabled.
+The HDMI settings appear when an HDMI output device is connected. The example
+shows SpecDrum enabled and tape noise off. To hear tape loading noise, enable
+**Play Tape noise over HDMI**, then save the configuration or change it in-game
+through **Modify Configuration**.
+
+Resetting into the Main Menu clears MAPRAM and the AllRAM control register.
+Ordinary resets preserve them unless their respective **Clear ... on reset**
+options are enabled.
 
 Drive entries show the mounted filename or **Empty**. Select an entry with the
 eject symbol to unmount that disk. Where offered, **Mount SD card as sda** or
@@ -443,7 +463,7 @@ use **Browse SD Card** from the main menu to assign images.
 
 ![Edit Configuration, second page](Images/settings-page-2.png)
 
-Further options cover input, printing, WiFi and setup tools:
+Further options cover peripheral ROMs, input, printing, WiFi and setup tools:
 
 | Setting or group | Purpose |
 |------------------|---------|
@@ -460,19 +480,33 @@ The setup utilities appear when their snapshot files are present in `ZXTEENSY`.
 After making changes, choose **Back**, then **Save and Reset** to save and start
 with the new configuration.
 
+### Saving a named configuration
+
 Choose **Save As Configuration** at the bottom of **Edit Configuration** to
-save the current settings as a named preset. At **Enter Configuration Name:**,
-enter a name and press **Enter**. The current settings are saved to
-`/ZXTEENSY/ZXTEENSY.CFG`, then copied to `/ZXTEENSY/CONFIGS/<name>.CFG` using
-the file manager's copy-and-rename behaviour. `.CFG` is added unless the name
-already ends with that extension; `CONFIGS` is created if needed. The name can
-contain up to 32 characters before an automatically added extension.
+keep the current settings as a preset for **Load Configuration**.
+
+![Entering a name for Save As Configuration](Images/save-config-name.png)
+
+At **Enter Configuration Name:**, enter a name such as `My HDMI Setup` and press
+**Enter**. The preset is saved as `/ZXTEENSY/CONFIGS/My HDMI Setup.CFG`;
+`CONFIGS` is created if needed. `.CFG` is added unless the name already ends
+with that extension. The name can contain up to 32 characters before an
+automatically added extension, using the same
+[text entry controls](#entering-volume-names-and-filenames) as filenames.
+Saving starts immediately after accepting the name.
+
+![Completed Save As Configuration operation](Images/save-config-progress.png)
 
 Existing presets are preserved: if **Destination already exists** appears,
 enter another name. **Caps Shift+Space** cancels name entry. The copy progress
 screen supports cancellation; select any status row after it finishes to
 return to **Edit Configuration**. The new preset is available from
 **Load Configuration**.
+
+Opening **Save As Configuration** also saves the current settings to
+`/ZXTEENSY/ZXTEENSY.CFG`, even if you then cancel name entry. Loading or saving a
+preset does not cause subsequent edits to overwrite it automatically; use a
+new preset name to save another version.
 
 ## Setting the clock and timezone
 
@@ -606,9 +640,11 @@ returning to the Main Menu.
 ![In-game configuration options](Images/in-game-settings.png)
 
 Depending on the current configuration, this menu can switch between Interface 1
-and DivMMC, toggle printer output, change USB input settings, or change HDMI
-Timex support. **Exit and Disable 128K Paging** appears for supported 48K soft
-ROM configurations on a 128K machine.
+and DivMMC, toggle printer output, change USB input settings, or change
+**Enable Timex port over HDMI**, **Play Tape noise over HDMI** and
+**Enable SpecDrum over HDMI**. The example shows tape noise enabled.
+**Exit and Disable 128K Paging** appears for supported 48K soft ROM
+configurations on a 128K machine.
 
 With printer output enabled, **Create new Document** closes the current output
 file so that subsequent output starts a new document. Printer files are named
@@ -669,6 +705,12 @@ Tape progress appears as a percentage beside the tape's eject entry. Selecting
 that entry removes the loaded tape. Tape playback overdrives the ULA and locks
 the keyboard while playing; use the ZXTeensyIF1 button to pause playback and
 access the menu.
+
+With a tape loaded, the standard Spectrum ROM tape loader starts playback
+automatically, including when DivMMC is enabled. To hear the loading noise
+through an attached HDMI output, turn on **Play Tape noise over HDMI** in
+**Edit Configuration** or the In-Game Menu's **Modify Configuration**. The
+option is off by default.
 
 ## Recording a tape
 
@@ -742,7 +784,7 @@ The apply option appears when at least one trainer is selected. Trainers that
 ask for a value using POK value `256` are not supported and cannot be enabled.
 Slot **15** is reserved for applying trainers and is not a user save slot.
 
-## About and diagnostics
+## About ZXTeensyIF1
 
 Choose **About ZXTeensyIF1** from the Main Menu to view the firmware version,
 included components and project credits.
@@ -752,9 +794,6 @@ included components and project credits.
 Use left and right to move through additional credit pages. Press **Enter** on
 a version or credit entry to return to the Main Menu. When an update file is
 present, the first page also offers **Update Firmware and Reset**.
-
-When **View debug log** is available, it shows diagnostic messages and the free
-RAM reading. Press **Enter** on an entry to return to the menu that opened it.
 
 ## Updating the firmware
 
