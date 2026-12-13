@@ -209,6 +209,11 @@ the normal file browser.
    directory. Set **Overwrite files** here if existing files should be replaced;
    it is off when the file manager opens.
 
+   For a file, choose **Copy and Rename** to enter a new complete filename,
+   including its extension, before browsing to the destination. The source
+   keeps its original name and contents. You can choose the source directory
+   as the destination when the new name is different.
+
 ![File actions including Copy, Move and Rename](Images/file-actions.png)
 
 ![SD directory actions including Create Media and contents transfers](Images/file-directory-actions.png)
@@ -221,7 +226,8 @@ the normal file browser.
 
 5. Choose **Copy Here** or **Move Here** to start. The source path is shown
    beneath the action; the header shows the destination directory. You can
-   also change **Overwrite files** before starting.
+   also change **Overwrite files** before starting. **Copy and Rename** also
+   shows the new filename above the source path.
 
 ![Confirming a copy to the destination directory](Images/file-paste.png)
 
@@ -453,6 +459,20 @@ Further options cover input, printing, WiFi and setup tools:
 The setup utilities appear when their snapshot files are present in `ZXTEENSY`.
 After making changes, choose **Back**, then **Save and Reset** to save and start
 with the new configuration.
+
+Choose **Save As Configuration** at the bottom of **Edit Configuration** to
+save the current settings as a named preset. At **Enter Configuration Name:**,
+enter a name and press **Enter**. The current settings are saved to
+`/ZXTEENSY/ZXTEENSY.CFG`, then copied to `/ZXTEENSY/CONFIGS/<name>.CFG` using
+the file manager's copy-and-rename behaviour. `.CFG` is added unless the name
+already ends with that extension; `CONFIGS` is created if needed. The name can
+contain up to 32 characters before an automatically added extension.
+
+Existing presets are preserved: if **Destination already exists** appears,
+enter another name. **Caps Shift+Space** cancels name entry. The copy progress
+screen supports cancellation; select any status row after it finishes to
+return to **Edit Configuration**. The new preset is available from
+**Load Configuration**.
 
 ## Setting the clock and timezone
 

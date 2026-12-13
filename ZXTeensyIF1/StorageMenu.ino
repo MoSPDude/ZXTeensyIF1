@@ -146,6 +146,11 @@ FLASHMEM __attribute__((noinline)) char* menuStoragePasteMenu(char* ptr)
             MENU_STRINGS[STRING_FILE_MANAGER_MOVE_HERE], 0);
     ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_OVERWRITE, ptr,
         MENU_STRINGS[STRING_FILE_MANAGER_OVERWRITE], fileManagerState.overwrite);
+    if (fileManagerState.copyName[0])
+    {
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+            fileManagerState.copyName, 0);
+    }
     *ptr++ = CHAR_BORDER;
     ptr = menuInsertExpandedFile(MENU_ACTION_SETTING, ICON_TYPE_NONE,
         SETTING_ACTION_NO_OP, ptr, httpURLPath);
@@ -167,6 +172,11 @@ FLASHMEM __attribute__((noinline)) char* menuStorageActionsMenu(char* ptr)
         }
         ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY, ptr,
             MENU_STRINGS[STRING_FILE_MANAGER_COPY], 0);
+        if (file)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_COPY_RENAME, ptr,
+                MENU_STRINGS[STRING_FILE_MANAGER_COPY_RENAME], 0);
+        }
         ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_MOVE, ptr,
             MENU_STRINGS[STRING_FILE_MANAGER_MOVE], 0);
     }
@@ -231,8 +241,8 @@ FLASHMEM __attribute__((noinline)) char* menuStorageMenu(char* ptr)
 FLASHMEM __attribute__((noinline)) char* menuStorageInputMenu(char* ptr)
 {
     ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_INPUT_CANCEL, ptr,
-        MENU_STRINGS[fileManagerState.inputFileName ? STRING_ENTER_FILE_NAME :
-            STRING_ENTER_VOLUME_NAME], 0);
+        MENU_STRINGS[fileManagerState.inputAction == FM_SAVE_CONFIG ? STRING_ENTER_CONFIG_NAME :
+            (fileManagerState.inputFileName ? STRING_ENTER_FILE_NAME : STRING_ENTER_VOLUME_NAME)], 0);
     // The ROM plots its editable row from MEM_INPUT, leaving the prompt intact.
     ptr = menuInsertSetting(MENU_ACTION_FILE_MANAGER, FM_INPUT_DONE, ptr, "", 0);
     ptr = menuInsertSpacer(ptr);
@@ -257,6 +267,17 @@ FLASHMEM void menuStorageInputBegin(bool fileName)
         (fileManagerState.mediaType == FM_CREATE_MDR ? 10 : 11));
     menuTxtPtr[MEM_INPUT_KIND] = fileName;
     menuCurrent = MENU_TYPE_TEXT_INPUT;
+}
+
+FLASHMEM void menuStorageSaveConfiguration()
+{
+    // Commit menu edits before copying the current configuration into a named preset.
+    menuSaveConfiguration();
+    menuStorageBegin();
+    fileManagerState.inputAction = FM_SAVE_CONFIG;
+    strcpy(httpURLPath, ZXTEENSY_CFG_PATH);
+    strcpy(menuBrowserPath, "/ZXTEENSY/CONFIGS");
+    menuStorageInputBegin(true);
 }
 
 // Match Interface 1's end-around-carry checksum, where FF represents zero.
@@ -493,8 +514,10 @@ FLASHMEM __attribute__((noinline)) void menuStorageRename()
 FLASHMEM __attribute__((noinline)) void menuStorageStart(bool remove)
 {
     file_manager_state_t& state = fileManagerState;
+    bool configuration = (state.inputAction == FM_SAVE_CONFIG);
     if (remove)
     {
+        state.copyName[0] = 0;
         strcpy(httpURLPath, menuBrowserPath);
         state.sourceUsb = state.usb;
         state.sourceGeneration = usbFsGeneration;
@@ -507,11 +530,13 @@ FLASHMEM __attribute__((noinline)) void menuStorageStart(bool remove)
     FsVolume* destination = menuStorageVolume();
     if (ready)
     {
-        const char* name = strrchr(httpURLPath, '/');
+        const char* separator = strrchr(httpURLPath, '/');
+        const char* name = (state.copyName[0] ? state.copyName : (separator ? separator + 1 : ""));
         int length = snprintf(httpWorkspace.destinationRoot, MAX_PATH, "%s%s%s",
             menuBrowserPath, (!state.contents && strcmp(menuBrowserPath, "/") ? "/" : ""),
-            (!state.contents && name ? name + 1 : ""));
+            (!state.contents ? name : ""));
         bool valid = ((length > 0) && (length < MAX_PATH) &&
+            httpPathIsCanonical(httpWorkspace.destinationRoot) &&
             httpPathIsCanonical(httpURLPath) && (state.contents || (strcmp(httpURLPath, "/") != 0)));
         if (!remove && (source == destination))
         {
@@ -522,21 +547,58 @@ FLASHMEM __attribute__((noinline)) void menuStorageStart(bool remove)
         state.message = MENU_STRINGS[STRING_FILE_MANAGER_INVALID_PATH];
         if (valid)
         {
-            state.message = 0;
-            fileOperations.begin(httpWorkspace, source, httpURLPath, destination,
-                state.pending, -1, false, true, !remove && state.contents, state.overwrite);
-            state.lastRedraw = millis();
-            menuCurrent = MENU_TYPE_FILE_PROGRESS;
+            bool directory = (!configuration || destination->exists(menuBrowserPath) ||
+                destination->mkdir(menuBrowserPath));
+            if (directory)
+            {
+                state.message = MENU_STRINGS[STRING_FILE_MANAGER_EXISTS];
+                if (!configuration || !destination->exists(httpWorkspace.destinationRoot))
+                {
+                    state.message = 0;
+                    fileOperations.begin(httpWorkspace, source, httpURLPath, destination,
+                        state.pending, -1, false, !configuration, !remove && state.contents, state.overwrite);
+                    state.lastRedraw = millis();
+                    menuCurrent = MENU_TYPE_FILE_PROGRESS;
+                }
+            }
         }
     } else {
         state.message = MENU_STRINGS[STRING_FILE_MANAGER_DISCONNECTED];
     }
     if (menuCurrent != MENU_TYPE_FILE_PROGRESS)
     {
-        if (remove)
+        if (remove || configuration)
         {
             state.pending = FILE_NONE;
         }
+        menuResetBrowserPage();
+        if (configuration)
+        {
+            menuStorageInputBegin(true);
+        } else {
+            menuCurrent = MENU_TYPE_BROWSER;
+        }
+    }
+}
+
+FLASHMEM void menuStorageCopyRename()
+{
+    file_manager_state_t& state = fileManagerState;
+    const char* name = menuTxtPtr + MEM_INPUT + 1;
+    const char* suffix = strrchr(name, '.');
+    bool configuration = (state.inputAction == FM_SAVE_CONFIG);
+    snprintf(state.copyName, sizeof(state.copyName), "%s%s", name,
+        (configuration && (!suffix || stricmp(suffix, ".cfg")) ? ".CFG" : ""));
+    state.pending = FILE_COPY;
+    state.sourceUsb = state.usb;
+    state.contents = false;
+    if (configuration)
+    {
+        menuStorageStart(false);
+    } else {
+        // Keep the source and new filename while the browser chooses a destination.
+        strcpy(httpURLPath, menuBrowserPath);
+        menuStartBrowser();
         menuResetBrowserPage();
         menuCurrent = MENU_TYPE_BROWSER;
     }
@@ -581,6 +643,7 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
             }
             break;
         case FM_RENAME :
+        case FM_COPY_RENAME :
             if ((state.pending == FILE_NONE) && menuStorageReady(state.usb))
             {
                 FsFile selection = menuStorageVolume()->open(menuBrowserPath, O_RDONLY);
@@ -588,14 +651,21 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
                 selection.close();
                 if (file)
                 {
-                    state.inputAction = FM_RENAME;
+                    state.inputAction = action;
                     state.sourceGeneration = usbFsGeneration;
                     menuStorageInputBegin(true);
                 }
             }
             break;
         case FM_INPUT_CANCEL :
-            menuCurrent = (state.inputAction == FM_RENAME ? MENU_TYPE_FILE_ACTIONS : MENU_TYPE_CREATE_MEDIA);
+            if (state.inputAction == FM_SAVE_CONFIG)
+            {
+                menuStorageClose();
+                menuCurrent = MENU_TYPE_SETTINGS;
+            } else {
+                menuCurrent = ((state.inputAction == FM_RENAME) || (state.inputAction == FM_COPY_RENAME) ?
+                    MENU_TYPE_FILE_ACTIONS : MENU_TYPE_CREATE_MEDIA);
+            }
             break;
         case FM_INPUT_DONE :
         {
@@ -607,6 +677,9 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
                     if (state.inputAction == FM_RENAME)
                     {
                         menuStorageRename();
+                    } else if ((state.inputAction == FM_COPY_RENAME) || (state.inputAction == FM_SAVE_CONFIG))
+                    {
+                        menuStorageCopyRename();
                     } else {
                         menuCreateMedia();
                     }
@@ -626,6 +699,8 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
         case FM_MOVE_CONTENTS :
             // Remember the source while the browser chooses its destination.
             strcpy(httpURLPath, menuBrowserPath);
+            state.copyName[0] = 0;
+            state.inputAction = action;
             state.sourceUsb = state.usb;
             state.sourceGeneration = usbFsGeneration;
             state.pending = ((action == FM_COPY) || (action == FM_COPY_CONTENTS) ? FILE_COPY : FILE_MOVE);
@@ -661,9 +736,16 @@ FLASHMEM __attribute__((noinline)) void menuStorageSelect(uint32_t action)
             {
                 fileOperations.cancel(httpWorkspace);
             } else {
-                state.pending = FILE_NONE;
-                menuResetBrowserPage();
-                menuCurrent = MENU_TYPE_BROWSER;
+                if (state.inputAction == FM_SAVE_CONFIG)
+                {
+                    menuStorageClose();
+                    menuCurrent = MENU_TYPE_SETTINGS;
+                } else {
+                    state.pending = FILE_NONE;
+                    state.copyName[0] = 0;
+                    menuResetBrowserPage();
+                    menuCurrent = MENU_TYPE_BROWSER;
+                }
             }
             break;
         case FM_EXIT :

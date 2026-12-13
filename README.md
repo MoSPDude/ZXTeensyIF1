@@ -49,6 +49,7 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
 * USB drive file manager in the main menu
     * Open "Manage SD card", below "Edit Configuration"
     * Copies, moves and deletes files or complete directories between SD and USB drive
+    * "Copy and Rename" copies a file with a new filename to a chosen directory
 * HDMI output via Raspberry Pi Pico 2 over USB Serial
     * Sends ULA, ULAplus, Timex-video, and AY bus writes to the `Pico2Hdmi` firmware
         * ULA and AY emulation for the Pico from https://github.com/fruit-bat/pico-zxspectrum
@@ -282,6 +283,7 @@ Inside the Menu ROM you can,
     * Enable or disable the peripherals
     * Eject mounted disks by selecting them
     * Set to fetch time over the WiFI, and set the timezone
+    * "Save As Configuration" saves the current settings as a named preset in "ZXTEENSY/CONFIGS"
     * Load the RTC Setup or WiFi Network Manager snapshots
 * Start or stop the HTTP server to transfer files over WiFi
 * Copy, move or delete SD card and USB drive files with "Manage SD card"
@@ -385,8 +387,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:206552, data:139844, headers:8928   free for files:7771140
-   RAM1: variables:316384, code:158760, padding:5080   free for local variables:44064
+  FLASH: code:206968, data:139856, headers:8500   free for files:7771140
+   RAM1: variables:316384, code:158840, padding:5000   free for local variables:44064
    RAM2: variables:495840  free for malloc/new:28448
 ```
 

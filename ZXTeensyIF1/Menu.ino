@@ -133,6 +133,7 @@ typedef enum {
 #endif
     SETTING_ACTION_UNLOCK_DRIVES,
     SETTING_ACTION_OPEN_FILE_MANAGER,
+    SETTING_ACTION_SAVE_CONFIG,
     SETTING_ACTION_OPEN_ABOUT = 0xF3,
     SETTING_ACTION_OPEN_DEBUG = 0xF4,
     SETTING_ACTION_OPEN_IN_GAME_SETTINGS = 0xF5,
@@ -183,7 +184,8 @@ enum file_manager_action_t {
     FM_MOVE_CONTENTS, FM_OVERWRITE, FM_DELETE,
     FM_CONFIRM_DELETE, FM_PASTE, FM_BACK, FM_CANCEL, FM_EXIT,
     FM_CREATE_MEDIA, FM_CREATE_MDR, FM_CREATE_FDD_180, FM_CREATE_FDD_720,
-    FM_INPUT_CANCEL, FM_INPUT_DONE, FM_CREATE_TAP, FM_RENAME
+    FM_INPUT_CANCEL, FM_INPUT_DONE, FM_CREATE_TAP, FM_RENAME,
+    FM_COPY_RENAME, FM_SAVE_CONFIG
 };
 
 typedef struct {
@@ -191,6 +193,7 @@ typedef struct {
     char browserPath[MAX_PATH];
     const char* message;
     char volumeName[12];
+    char copyName[ROM_NAME_LEN + 5];
     uint8_t mediaType;
     uint8_t inputAction;
     bool inputFileName;
@@ -2389,6 +2392,9 @@ char* menuGenerateSettings(char* ptr)
             MENU_STRINGS[STRING_LOAD_NETMAN], 0);
         toolFile.close();
     }
+    ptr = menuInsertSpacer(ptr);
+    ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_SAVE_CONFIG,
+        ptr, MENU_STRINGS[STRING_SAVE_CONFIG], 0);
     return ptr;
 }
 
@@ -3052,6 +3058,9 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                     break;
                 case SETTING_ACTION_OPEN_FILE_MANAGER :
                     menuStorageBegin();
+                    break;
+                case SETTING_ACTION_SAVE_CONFIG :
+                    menuStorageSaveConfiguration();
                     break;
                 case SETTING_ACTION_OPEN_CONFIGS :
                     menuCurrent = MENU_TYPE_CONFIGS;
