@@ -6352,15 +6352,14 @@ inline void isrPortReadEvent(uint32_t gpioSix)
         case 0xfe :
             if (tzxEnabled && tzxPlayer.isTapePlaying())
             {
-                const uint8_t tapeData = tzxPlayer.getTapeByte();
-                const uint8_t data = ((readData() & 0xBF) | tapeData);
-                writeData(data);
+                const uint8_t data = tzxPlayer.getTapeByte();
+                writeData((readData() & 0xBF) | data);
 #ifdef HDMI_CDC_OUTPUT
                 if (hdmiTapeFeedback)
                 {
                     // Drive tape audio over HDMI as beeper sound
                     const uint8_t previous = hdmiCdcUlaBeeper;
-                    const uint8_t levels = tapeData >> 2;
+                    const uint8_t levels = data >> 3;
                     if (levels != previous)
                     {
                         // Accumulate H:L cycle time at the previous levels only on audio
