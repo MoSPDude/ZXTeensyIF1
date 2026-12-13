@@ -6003,12 +6003,12 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                         }
                         updateRomPtr(false);
                     }
+                }
 
-                    // Detect LD-BYTEs to start tape
-                    if (tzxEnabled && (address == 0x56c))
-                    {
-                        tzxPlayer.play();
-                    }
+                // Detect LD-START to start tape
+                if ((address == 0x56c) && tzxEnabled)
+                {
+                    tzxPlayer.play();
                 }
                 break;
             }
