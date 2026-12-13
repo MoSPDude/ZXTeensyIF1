@@ -537,6 +537,7 @@ typedef struct {
     bool extRamEnabled;
     bool allRamClearOnReset;
     bool inGameUnmount;
+    bool mapRamClearOnReset;
 } div_mmc_state_t;
 volatile div_mmc_state_t divMmcState = {};
 volatile uint8_t* divMmcRomPtr = romArray[ROM_PAGE_DIVMMC];
@@ -547,6 +548,7 @@ volatile bool mf128Present = false;
 volatile bool mf128Enabled = false;
 volatile bool mf128ActiveNMI = false;
 volatile bool mf128LoadGenie = false;
+volatile bool mf128GeniePending = true;
 
 // Interface 1
 volatile bool interface1Present = false;
@@ -691,6 +693,8 @@ volatile uint32_t mouseY = 0;
 volatile uint8_t mouseBtn = 0;
 volatile bool joystickPresent = false;
 volatile uint8_t joystickData = 0;
+uint8_t usbKeyboardData = 0;
+uint8_t usbGamepadData = 0;
 volatile bool usbFsInserted = false;
 uint32_t usbFsGeneration = 0;
 
@@ -1075,6 +1079,7 @@ inline __attribute__((always_inline, optimize("O3"))) sd_spi_action_t readSdSpiW
 
 inline __attribute__((always_inline, optimize("O3"))) void resetSdSpi()
 {
+    divMmcDrive = DIVMMC_NONE;
     sdSpiFlagsBuffer.clear();
     sdSpiWriteBuffer.clear();
     divMmcSpi.reset(false);
@@ -1117,6 +1122,8 @@ FLASHMEM void updateTapRecording(const bool isStateReset)
 {
     if (tapRecorder.ownsBuffer())
     {
+        // Stop capture even when the SD filesystem cannot be reopened.
+        tapRecorder.stop();
         bool success = (beginSdfsSd() && tapRecorder.end());
         if (success)
         {
@@ -1144,7 +1151,13 @@ FLASHMEM void updateTapRecording(const bool isStateReset)
                 }
             }
         } else {
-            menuPrintDebug(false, F_CSTR("TAP save failed; buffer retained"));
+            if (isStateReset)
+            {
+                tapRecorder.discard();
+                menuPrintDebug(false, F_CSTR("TAP save failed; recording discarded"));
+            } else {
+                menuPrintDebug(false, F_CSTR("TAP save failed; buffer retained"));
+            }
         }
         if (tapRecorder.hasOverrun())
         {
@@ -2824,15 +2837,6 @@ bool loadForegroundRom()
     return true;
 }
 
-void initialiseRamBanks()
-{
-    romArrayPresent &= ~(BANK_RAM);
-    memset((void*)divMmcRamArray, 0xFF, (RAM_PAGE_COUNT * RAM_PAGE_SIZE));
-    memset((void*)divMmcExtRamArray, 0xFF, (EXT_RAM_PAGE_COUNT * RAM_PAGE_SIZE));
-    memset((void*)&(romArray[ROM_PAGE_MF128][RAM_PAGE_SIZE]), 0xFF, RAM_PAGE_SIZE);
-    memset((void*)menuRamArray, 0xFF, (MENU_PAGE_COUNT * RAM_PAGE_SIZE));
-}
-
 void resetEspWifi()
 {
     // Disable the ESP-01S
@@ -2907,13 +2911,14 @@ FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
     }
 
     // Reset the soft ROM detection state
+    bool initialiseRam = false;
     if (menuEnterOnReset || (stateActiveSlot >= 0))
     {
         // Reset and reload the configuration to enter the menu, or load state
         afterFirstReset = false;
         isDeviceDisabled = false;
     }
-    if (!afterFirstReset || divMmcState.allRamClearOnReset)
+    if (!afterFirstReset || loadRomSets || divMmcState.allRamClearOnReset)
     {
         // Reset the DivMMC AllRAM control register
         // NOTE: The DivMMC AllRAM control register (optionally) survives
@@ -2922,6 +2927,18 @@ FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
         divMmcState.writeLock = false;
         divMmcState.mapDisable = false;
         divMmcState.mapRamPage = false;
+    }
+    if (!afterFirstReset || loadRomSets || divMmcState.mapRamClearOnReset)
+    {
+        // Preserve MAPRAM only across ordinary resets when configured.
+        divMmcState.mapRam = false;
+    }
+    if (!afterFirstReset || loadRomSets)
+    {
+        // Full menu and hard resets start each card's protocol from idle.
+        divMmcHdf.reset(true);
+        divMmcSecondHdf.reset(true);
+        divMmcSpi.reset(true);
     }
     if (!afterFirstReset)
     {
@@ -2932,13 +2949,10 @@ FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
         tzxPresent = false;
         menuClearConfiguration();
 
-        // Load the ROMs
+        // Load the ROMs, and clear RAMs
         loadRomSets = true;
-
-        // Ensure the DivMMC is closed and idle
-        divMmcHdf.reset(true);
-        divMmcSecondHdf.reset(true);
-        divMmcSpi.reset(true);
+        initialiseRam = true;
+        divMmcState.preserveRam = false;
 
         // Clear the menu action
         menuResetAction();
@@ -2947,7 +2961,16 @@ FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
     // Initialise the RAM banks
     if (loadRomSets || !divMmcState.preserveRam)
     {
-        initialiseRamBanks();
+        romArrayPresent &= ~(BANK_RAM);
+        memset((void*)divMmcRamArray, 0xFF, (RAM_PAGE_COUNT * RAM_PAGE_SIZE));
+        memset((void*)divMmcExtRamArray, 0xFF, (EXT_RAM_PAGE_COUNT * RAM_PAGE_SIZE));
+    }
+    if (initialiseRam)
+    {
+        // NOTE: Preserve Multiface 128 RAM across Spectrum resets and menu exits
+        memset((void*)&(romArray[ROM_PAGE_MF128][RAM_PAGE_SIZE]), 0xFF, RAM_PAGE_SIZE);
+        menuInitialiseRam();
+        mf128GeniePending = true;
     }
 
     // Update the RTC registers, if necessary
@@ -3147,16 +3170,19 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     nmiPending = false;
     nmiRomTarget = ROM_ROM0;
     digitalWriteFast(NMI_PIN, 0);
+    romCsPending = false;
+    romCsEnable = false;
+    menuSelected = false;
+    menuSelectedIndex = 0;
+    menuTriggerNMI = false;
+    menuTriggerExitNMI = false;
 
     // Commit tape and file manager writes
     updateTapRecording(true);
     menuStorageClose();
 
-    // Close any partially saved slots
-    if (isStateSaveActive())
-    {
-        stateFinishSave(false);
-    }
+    // Close any partially saved or restored slots
+    stateResetOperations();
 
     // Commit cartridge writes before reset can reopen the SD filesystem.
     mdrCartridge.end();
@@ -3194,10 +3220,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     }
 
     // Stop the printer
-    if (printerEnabled || lprintEnabled)
-    {
-        printerPort.end();
-    }
+    printerPort.end();
 
     // Reset the banking state
     romPaged = 0x01;
@@ -3210,13 +3233,11 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     divMmcState.toggle = false;
     divMmcState.conMem = false;
     divMmcState.autoMap = false;
-    divMmcState.mapRam = false;
     divMmcState.ramBank = 0;
     divMmcRamPtr = divMmcRamArray[0];
     divMmcState.ramBankMapRam = false;
     mf128Enabled = false;
     mf128ActiveNMI = false;
-    menuTriggerNMI = false;
     zxC2Lock = false;
     zxC2RomBank = 0x00;
     zxC2ShadowRom = false;
@@ -3245,6 +3266,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     modemEnabled = false;
     printerEnabled = false;
     printerStrobe = true;
+    printerByte = 0x00;
     lprintEnabled = false;
     romSelected = ROM_ROM0;
     romArraySelected = BANK_ROM0;
@@ -3257,6 +3279,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     spectrumAyReg = 0x00;
 #ifdef HDMI_CDC_OUTPUT
     specDrumEnabled = false;
+    specDrumData = 0x80;
     hdmiCdcUlaPlusRegister = 0;
     hdmiCdcUlaPlusMode = 0;
     memset((void*)hdmiCdcUlaPlusPalette, 0,
@@ -3274,11 +3297,19 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
 
     // Reset the USB detection state
     mousePresent = false;
+    mouseX = 0;
+    mouseY = 0;
+    mouseBtn = 0xFF;
+    usbMouse.mouseDataClear();
     joystickPresent = false;
+    joystickData = 0;
+    usbGamepadData = 0;
     usbFsInserted = false;
 
     // Reset the SD SPI state
     resetSdSpi();
+    divMmcDriveSlot[0] = DIVMMC_NONE;
+    divMmcDriveSlot[1] = DIVMMC_NONE;
 
     // Reset the menu and ZXC3 buffer
     menuRedraw = false;
@@ -3345,11 +3376,14 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
         }
 
         // Load Genie 128 disassembler into the Multiface 128
-        if (mf128Present && mf128LoadGenie)
+        if (mf128Present && mf128LoadGenie && mf128GeniePending)
         {
-            loadRomImage(GENIE128_ROM_PATH,
+            if (loadRomImage(GENIE128_ROM_PATH,
                 (char*)&(romArray[ROM_PAGE_MF128][RAM_PAGE_SIZE]),
-                RAM_PAGE_SIZE);
+                RAM_PAGE_SIZE) == RAM_PAGE_SIZE)
+            {
+                mf128GeniePending = false;
+            }
         }
 
         // Enable the DivMMC
@@ -3807,6 +3841,7 @@ FASTRUN void loop()
                     case MENU_ACTION_BROWSER_LOAD_MF128 :
                         if (mf128Present && beginSdfsSd())
                         {
+                            mf128GeniePending = false;
                             memset((void*)&(romArray[ROM_PAGE_MF128][RAM_PAGE_SIZE]),
                                 0xFF, RAM_PAGE_SIZE);
                             loadRomImage(menuGetBrowserPath(),
@@ -3982,102 +4017,124 @@ FASTRUN void loop()
         // Process USB mouse/gamepad updates
         if (usbPresent)
         {
-            if (usbMouse.available())
+            if (static_cast<USBHIDInput&>(usbMouse))
             {
-                mouseX += (uint32_t)usbMouse.getMouseX();
-                mouseY -= (uint32_t)usbMouse.getMouseY();
-                mouseBtn = ~(usbMouse.getButtons());
                 mousePresent = true;
-                usbMouse.mouseDataClear();
-            }
-            if (usbJoystick.available())
-            {
-                uint8_t data = 0;
-                uint32_t dpadButtons;
-                uint32_t buttons = usbJoystick.getButtons();
-                switch (usbJoystick.joystickType())
+                if (usbMouse.available())
                 {
-                    case JoystickController::PS3 :
-                        // D-Pad
-                        dpadButtons = (buttons & 0x00F0) >> 4;
-                        if (dpadButtons != 0)
-                        {
-                            const static uint8_t dpadMap[16] = { 0x00,
-                                0x08, 0x01, 0x09, 0x04, 0x0C, 0x05, 0x0D,
-                                0x02, 0x0A, 0x03, 0x0B, 0x06, 0x0E, 0x07, 0x0F };
-                            data |= dpadMap[dpadButtons];
-                        }
-                        if (gamepadButtons)
-                        {
-                            // NOTE: Button mapping is reversed
-                            if (buttons & 0x8000)
+                    mouseX += (uint32_t)usbMouse.getMouseX();
+                    mouseY -= (uint32_t)usbMouse.getMouseY();
+                    mouseBtn = ~(usbMouse.getButtons());
+                    usbMouse.mouseDataClear();
+                }
+            } else if (mousePresent)
+            {
+                mouseX = 0;
+                mouseY = 0;
+                mouseBtn = 0xFF;
+                mousePresent = false;
+            }
+            if (usbJoystick)
+            {
+                joystickPresent = true;
+                if (usbJoystick.available())
+                {
+                    uint8_t data = 0;
+                    uint32_t dpadButtons;
+                    uint32_t buttons = usbJoystick.getButtons();
+                    switch (usbJoystick.joystickType())
+                    {
+                        case JoystickController::PS3 :
+                            // D-Pad
+                            dpadButtons = (buttons & 0x00F0) >> 4;
+                            if (dpadButtons != 0)
+                            {
+                                const static uint8_t dpadMap[16] = { 0x00,
+                                    0x08, 0x01, 0x09, 0x04, 0x0C, 0x05, 0x0D,
+                                    0x02, 0x0A, 0x03, 0x0B, 0x06, 0x0E, 0x07, 0x0F };
+                                data |= dpadMap[dpadButtons];
+                            }
+                            if (gamepadButtons)
+                            {
+                                // NOTE: Button mapping is reversed
+                                if (buttons & 0x8000)
+                                {
+                                    data |= 0x10;
+                                }
+                                if (buttons & 0x4000)
+                                {
+                                    data |= 0x20;
+                                }
+                                if (buttons & 0x2000)
+                                {
+                                    data |= 0x40;
+                                }
+                                if (buttons & 0x1000)
+                                {
+                                    data |= 0x80;
+                                }
+                            } else if (buttons & 0xF000)
                             {
                                 data |= 0x10;
                             }
-                            if (buttons & 0x4000)
+                            break;
+                        case JoystickController::PS4 :
+                            // D-Pad
+                            dpadButtons = (uint8_t)usbJoystick.getAxis(9);
+                            if (dpadButtons < 0x08)
                             {
-                                data |= 0x20;
+                                // PS4 D-Pad returns as compass points on Axis 9 eg.
+                                // North, NE, East etc.
+                                const static uint8_t dpadMap[8] = { 0x08, 0x09, 0x01,
+                                    0x05, 0x04, 0x06, 0x02, 0x0A };
+                                data |= dpadMap[dpadButtons];
                             }
-                            if (buttons & 0x2000)
+                            if (gamepadButtons)
                             {
-                                data |= 0x40;
-                            }
-                            if (buttons & 0x1000)
+                                data |= (buttons & 0x0F) << 4;
+                            } else if (buttons & 0x0F)
                             {
-                                data |= 0x80;
+                                data |= 0x10;
                             }
-                        } else if (buttons & 0xF000)
-                        {
-                            data |= 0x10;
-                        }
-                        break;
-                    case JoystickController::PS4 :
-                        // D-Pad
-                        dpadButtons = (uint8_t)usbJoystick.getAxis(9);
-                        if (dpadButtons < 0x08)
-                        {
-                            // PS4 D-Pad returns as compass points on Axis 9 eg.
-                            // North, NE, East etc.
-                            const static uint8_t dpadMap[8] = { 0x08, 0x09, 0x01,
-                                0x05, 0x04, 0x06, 0x02, 0x0A };
-                            data |= dpadMap[dpadButtons];
-                        }
-                        if (gamepadButtons)
-                        {
-                            data |= (buttons & 0x0F) << 4;
-                        } else if (buttons & 0x0F)
-                        {
-                            data |= 0x10;
-                        }
-                        break;
-                    default :
-                        // D-Pad
-                        dpadButtons = (buttons & 0xF00) >> 8;
-                        if (dpadButtons != 0)
-                        {
-                            const static uint8_t dpadMap[16] = { 0x00,
-                                0x08, 0x04, 0x0C, 0x02, 0x0A, 0x06, 0x0E,
-                                0x01, 0x09, 0x05, 0x0D, 0x03, 0x0B, 0x07, 0x0F };
-                            data |= dpadMap[dpadButtons];
-                        }
-                        if (gamepadButtons)
-                        {
-                            data |= (buttons & 0xF0);
-                        } else if (buttons & 0xF0)
-                        {
-                            data |= 0x10;
-                        }
-                        break;
-                }
+                            break;
+                        default :
+                            // D-Pad
+                            dpadButtons = (buttons & 0xF00) >> 8;
+                            if (dpadButtons != 0)
+                            {
+                                const static uint8_t dpadMap[16] = { 0x00,
+                                    0x08, 0x04, 0x0C, 0x02, 0x0A, 0x06, 0x0E,
+                                    0x01, 0x09, 0x05, 0x0D, 0x03, 0x0B, 0x07, 0x0F };
+                                data |= dpadMap[dpadButtons];
+                            }
+                            if (gamepadButtons)
+                            {
+                                data |= (buttons & 0xF0);
+                            } else if (buttons & 0xF0)
+                            {
+                                data |= 0x10;
+                            }
+                            break;
+                    }
 #ifdef ENABLE_JOYSTICK_DEBUG
-                if (menuIsDebugging() && (joystickData != data))
-                {
-                    menuRedraw = menuPrintDebug(true, F_CSTR("joystickData %0d"), data);
-                }
+                    if (menuIsDebugging() && (joystickData != data))
+                    {
+                        menuRedraw = menuPrintDebug(true, F_CSTR("joystickData %0d"), data);
+                    }
 #endif
-                joystickData = data;
-                joystickPresent = true;
-                usbJoystick.joystickDataClear();
+                    usbGamepadData = data;
+                    joystickData = (usbGamepadData | usbKeyboardData);
+                    usbJoystick.joystickDataClear();
+                }
+            } else if (joystickPresent)
+            {
+                usbGamepadData = 0;
+                if (!usbKeyboard)
+                {
+                    usbKeyboardData = 0;
+                    joystickPresent = false;
+                }
+                joystickData = (usbGamepadData | usbKeyboardData);
             }
         }
 
@@ -4103,78 +4160,53 @@ FASTRUN void loop()
     }
 }
 
-void usbKeyboardPressed(int key)
+void usbKeyboardUpdate(int key, bool pressed)
 {
+    uint8_t mask = 0;
+    switch (key)
+    {
+        case 'q' :
+        case KEYD_UP :
+            mask = 0x08;
+            break;
+        case 'a' :
+        case KEYD_DOWN :
+            mask = 0x04;
+            break;
+        case 'o' :
+        case KEYD_LEFT :
+            mask = 0x02;
+            break;
+        case 'p' :
+        case KEYD_RIGHT :
+            mask = 0x01;
+            break;
+        case ' ' :
+        case 'm' :
+        case '\n' :
+            mask = 0x10;
+            break;
+        case 'n' :
+            mask = 0x20;
+            break;
+    }
+    // Track physical key changes while Kempston input is disabled or resetting.
+    usbKeyboardData = pressed ? (usbKeyboardData | mask) : (usbKeyboardData & ~mask);
     if (usbPresent)
     {
-        uint8_t data = joystickData;
-        switch (key)
-        {
-            case 'q' :
-            case KEYD_UP :
-                data |= 0x08;
-                break;
-            case 'a' :
-            case KEYD_DOWN :
-                data |= 0x04;
-                break;
-            case 'o' :
-            case KEYD_LEFT :
-                data |= 0x02;
-                break;
-            case 'p' :
-            case KEYD_RIGHT :
-                data |= 0x01;
-                break;
-            case ' ' :
-            case 'm' :
-            case '\n' :
-                data |= 0x10;
-                break;
-            case 'n' :
-                data |= 0x20;
-                break;
-        }
-        joystickData = data;
+        joystickData = usbKeyboardData | usbGamepadData;
         joystickPresent = true;
     }
 }
 
+void usbKeyboardPressed(int key)
+{
+    usbKeyboardUpdate(key, true);
+}
+
 void usbKeyboardReleased(int key)
 {
-    if (usbPresent)
-    {
-        uint8_t data = joystickData;
-        switch (key)
-        {
-            case 'q' :
-            case KEYD_UP :
-                data &= ~(0x08);
-                break;
-            case 'a' :
-            case KEYD_DOWN :
-                data &= ~(0x04);
-                break;
-            case 'o' :
-            case KEYD_LEFT :
-                data &= ~(0x02);
-                break;
-            case 'p' :
-            case KEYD_RIGHT :
-                data &= ~(0x01);
-                break;
-            case ' ' :
-            case 'm' :
-            case '\n' :
-                data &= ~(0x10);
-                break;
-            case 'n' :
-                data &= ~(0x20);
-                break;
-        }
-        joystickData = data;
-        joystickPresent = true;
-    }
+    usbKeyboardUpdate(key, false);
 }
 
 void usbPicoUpdate()

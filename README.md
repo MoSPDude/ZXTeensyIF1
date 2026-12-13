@@ -283,8 +283,7 @@ Inside the Menu ROM you can,
     * Enable or disable the peripherals
     * Eject mounted disks by selecting them
     * Set to fetch time over the WiFI, and set the timezone
-    * "Save As Configuration" saves the current settings as a named preset in "ZXTEENSY/CONFIGS"
-    * Load the RTC Setup or WiFi Network Manager snapshots
+    * Load the RTC Setup or WiFi Network Manager tool snapshots
 * Start or stop the HTTP server to transfer files over WiFi
 * Copy, move or delete SD card and USB drive files with "Manage SD card"
 * Update the firmware from the "About ZXTeensyIF1" page
@@ -387,8 +386,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:206968, data:139856, headers:8500   free for files:7771140
-   RAM1: variables:316384, code:158840, padding:5000   free for local variables:44064
+  FLASH: code:207096, data:139860, headers:8368   free for files:7771140
+   RAM1: variables:316416, code:158664, padding:5176   free for local variables:44032
    RAM2: variables:495840  free for malloc/new:28448
 ```
 

@@ -253,7 +253,7 @@ FLASHMEM bool TapRecorderZXTeensy::appendBuffer()
     return success;
 }
 
-FLASHMEM bool TapRecorderZXTeensy::end()
+FLASHMEM void TapRecorderZXTeensy::stop()
 {
     // On this single-core MCU an interrupted foreground resumes after the ISR.
     // With publication withdrawn, the decoder and buffer are foreground-owned.
@@ -262,6 +262,24 @@ FLASHMEM bool TapRecorderZXTeensy::end()
         onTick();
         finishBlock();
     }
+}
+
+FLASHMEM void TapRecorderZXTeensy::discard()
+{
+    stop();
+    pulseBuffer.clear();
+    tapeBuffer = 0;
+    bufferSize = 0;
+    tapeLength = 0;
+    blockLength = 0;
+    appendToFile = false;
+    appendPosition = UINT64_MAX;
+    outputPath[0] = 0;
+}
+
+FLASHMEM bool TapRecorderZXTeensy::end()
+{
+    stop();
     bool success = true;
     if (ownsBuffer())
     {

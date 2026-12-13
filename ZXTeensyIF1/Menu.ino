@@ -109,6 +109,7 @@ typedef enum {
     SETTING_ACTION_TOGGLE_DIVMMC_RAM,
     SETTING_ACTION_TOGGLE_DIVMMC_ALLRAM,
     SETTING_ACTION_TOGGLE_DIVMMC_ALLRAM_CLEAR_RESET,
+    SETTING_ACTION_TOGGLE_DIVMMC_MAPRAM_CLEAR_RESET,
     SETTING_ACTION_TOGGLE_DIVMMC_ROM,
     SETTING_ACTION_TOGGLE_DIVMMC_LOCK_SD,
     SETTING_ACTION_TOGGLE_IF1,
@@ -2208,6 +2209,8 @@ char* menuGenerateSettings(char* ptr)
     {
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC_RAM,
             ptr, MENU_STRINGS[STRING_ENABLE_DIVMMC_RAM], divMmcState.extRamPresent);
+        ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC_MAPRAM_CLEAR_RESET,
+            ptr, MENU_STRINGS[STRING_DIVMMC_MAPRAM_CLEAR_RESET], divMmcState.mapRamClearOnReset);
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC_ALLRAM,
             ptr, MENU_STRINGS[STRING_ENABLE_DIVMMC_ALLRAM], divMmcState.allRamPresent);
         if (divMmcState.allRamPresent)
@@ -2777,6 +2780,13 @@ void menuBeginMain()
     menuGenerate();
 }
 
+void menuInitialiseRam()
+{
+    // Initialise menu storage only at cold startup or an explicit hard reset.
+    memset((void*)menuRamArray, 0xFF, (MENU_PAGE_COUNT * RAM_PAGE_SIZE));
+    menuRamArray[0][MEM_MODE] = Z80_MODE_UNKNOWN;
+}
+
 void menuInitialise(volatile uint8_t* romPtr, volatile uint8_t* ramPtr)
 {
     // Store the menu pointers
@@ -2870,6 +2880,10 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                     divMmcState.allRamClearOnReset = !divMmcState.allRamClearOnReset;
                     menuConfigChanged = true;
                     break;
+                case SETTING_ACTION_TOGGLE_DIVMMC_MAPRAM_CLEAR_RESET :
+                    divMmcState.mapRamClearOnReset = !divMmcState.mapRamClearOnReset;
+                    menuConfigChanged = true;
+                    break;
                 case SETTING_ACTION_TOGGLE_DIVMMC_ROM :
                     if ((romArrayPresent & BANK_DIVMMC) != 0)
                     {
@@ -2897,6 +2911,7 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                     break;
                 case SETTING_ACTION_TOGGLE_GENIE128 :
                     mf128LoadGenie = !mf128LoadGenie;
+                    mf128GeniePending = true;
                     menuConfigChanged = true;
                     break;
                 case SETTING_ACTION_TOGGLE_USB :
@@ -3947,6 +3962,7 @@ FLASHMEM void menuClearConfiguration()
     divMmcState.extRamPresent = true;
     divMmcState.allRamPresent = false;
     divMmcState.allRamClearOnReset = false;
+    divMmcState.mapRamClearOnReset = false;
     divMmcState.inGameUnmount = false;
     divMmcState.sdReadOnly = true;
     divMmcState.romPresent = false;
@@ -4040,6 +4056,10 @@ FLASHMEM __attribute__((noinline)) void menuLoadConfiguration(const char* cfgCfg
                     } else if (strncmp("divMmcAllRamClearOnReset = ", cfgPtr, 27) == 0)
                     {
                         divMmcState.allRamClearOnReset = ((cfgPtr[27] == '1') ? true : false);
+                        ++count;
+                    } else if (strncmp("divMmcMapRamClearOnReset = ", cfgPtr, 27) == 0)
+                    {
+                        divMmcState.mapRamClearOnReset = ((cfgPtr[27] == '1') ? true : false);
                         ++count;
                     } else if (strncmp("divMmcRomPresent = ", cfgPtr, 19) == 0)
                     {
@@ -4257,6 +4277,7 @@ FLASHMEM __attribute__((noinline)) void menuSaveConfiguration()
             cfgFile.printf("divMmcExtRamPresent = %0d\n", divMmcState.extRamPresent);
             cfgFile.printf("divMmcAllRamPresent = %0d\n", divMmcState.allRamPresent);
             cfgFile.printf("divMmcAllRamClearOnReset = %0d\n", divMmcState.allRamClearOnReset);
+            cfgFile.printf("divMmcMapRamClearOnReset = %0d\n", divMmcState.mapRamClearOnReset);
             cfgFile.printf("divMmcSdReadOnly = %0d\n", divMmcState.sdReadOnly);
             cfgFile.printf("divMmcRomPresent = %0d\n", divMmcState.romPresent);
             cfgFile.printf("divMmcInGameUnmount = %0d\n", divMmcState.inGameUnmount);

@@ -67,6 +67,9 @@ class TapRecorderZXTeensy
         // A failed end retains ownership of the buffer, allowing end to retry.
         // Copy appendFileName before the player releases its loaded tape identity.
         bool begin(volatile uint8_t* buffer, size_t length, const char* appendFileName = 0);
+        // Stop capture without requiring storage or releasing the recorded data.
+        void stop();
+        void discard();
         bool end();
 
         inline bool isRecording() const __attribute__((always_inline))

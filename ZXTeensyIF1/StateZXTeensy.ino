@@ -454,6 +454,21 @@ bool isStateOperationActive()
     return stateSaveActive || stateLoadActive || stateLoadFinalStage;
 }
 
+void stateResetOperations()
+{
+    stateLoadActive = false;
+    stateLoadFinalStage = false;
+    if (stateSaveActive)
+    {
+        stateFinishSave(false);
+    }
+    stateSaveActiveBlockPending = false;
+    stateSaveActiveBlock = 0;
+    stateSaveExpectedBlock = 0;
+    stateSave128 = false;
+    stateSaveActiveSlot = 0;
+}
+
 void stateSaveBlock(uint8_t block)
 {
     if (stateSaveActive && !stateSaveActiveBlockPending)
@@ -593,7 +608,7 @@ FLASHMEM void stateApplyConfiguration()
     modemPresent = stateRestoreDevice.modemPresent;
     printerPresent = stateRestoreDevice.printerPresent;
     lprintPresent = stateRestoreDevice.lprintPresent;
-    // NOTE: Preserve existing bootIntoMenu, menuEnableInGame and AllRAM reset policy
+    // NOTE: Preserve existing bootIntoMenu, menuEnableInGame and DivMMC reset configuration
     memcpy(&cfgData, &stateRestoreDevice.cfgData, sizeof(cfgData));
     cfgData.romName[MAX_PATH - 1] = 0;
     cfgData.divMmcSdaPath[MAX_PATH - 1] = 0;
@@ -757,6 +772,9 @@ FLASHMEM bool stateLoadOnStartup()
         {
             // Apply the saved configuration
             stateApplyConfiguration();
+
+            // The snapshot supplies its own Multiface RAM, including any Genie edits.
+            mf128GeniePending = false;
             stateLoadActive = true;
             restored = true;
         } else {
