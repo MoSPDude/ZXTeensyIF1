@@ -44,7 +44,8 @@ static const size_t MAX_TX_PACKET_SIZE = 1500;
 static const size_t MAX_RX_PACKET_SIZE = 2048;
 static const uint32_t HTTP_REQUEST_TIMEOUT_MS = 30000;
 static const uint32_t HTTP_CLOSE_GRACE_MS = 500;
-static const uint32_t HTTP_REDRAW_INTERVAL_MS = 500;
+// Limit progress redraws independently of transfer speed and request boundaries.
+static const uint32_t HTTP_REDRAW_INTERVAL_MS = 1000;
 static const size_t HTTP_COPY_BLOCK_SIZE = 4096;
 
 enum http_job_phase_t {
@@ -506,11 +507,14 @@ void httpCloseConnection()
     }
 }
 
-void urldecode2(char *dst, const char *src)
+bool urldecode2(char *dst, const char *src)
 {
     char a, b;
-    while (*src)
+    size_t length = 0;
+    bool valid = true;
+    while (*src && valid)
     {
+        uint8_t value;
         if ((*src == '%') &&
             ((a = src[1]) && (b = src[2])) &&
             (isxdigit(a) && isxdigit(b)))
@@ -527,28 +531,40 @@ void urldecode2(char *dst, const char *src)
                 b -= ('A' - 10);
             else
                 b -= '0';
-            *dst++ = (16 * a) + b;
+            value = (16 * a) + b;
             src += 3;
         } else if (*src == '+')
         {
-            *dst++ = ' ';
+            value = ' ';
             src++;
         } else {
-            *dst++ = *src++;
+            value = *src++;
+        }
+        // Keep decoded paths inside their buffer and safe for menu rendering.
+        valid = ((length < (MAX_PATH - 1)) && (value >= ' ') && (value != 127));
+        if (valid)
+        {
+            dst[length++] = value;
         }
     }
-    *dst++ = '\0';
+    dst[length] = 0;
+    return valid;
 }
 
 size_t httpGetUrlPath(char* destination, const char* source)
 {
-    urldecode2(destination, source);
-
-    // Trim trailing '/' characters
-    size_t pathLength = strlen(destination);
-    while ((pathLength > 1) && (destination[pathLength - 1] == '/'))
+    size_t pathLength = 0;
+    if (urldecode2(destination, source))
     {
-        destination[--pathLength] = 0;
+        // Trim trailing '/' characters
+        pathLength = strlen(destination);
+        while ((pathLength > 1) && (destination[pathLength - 1] == '/'))
+        {
+            destination[--pathLength] = 0;
+        }
+    } else {
+        // Prevent callers from using a partially decoded path after rejection.
+        destination[0] = 0;
     }
     return pathLength;
 }
@@ -2118,37 +2134,42 @@ void httpProcessPacket()
                 {
                     // Decode the URL from the header
                     *ptr = 0;
-                    httpGetUrlPath(httpURLPath, path);
-
-                    // Store the HTTP header
-                    snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE, "%s", ptr + 1);
-
-                    // Obtain the length of content
-                    size_t contentLength;
-                    ptr = strstr(ptr + 1, HTTP_STRINGS[HTTP_STR_CONTENT_LENGTH]);
-                    if (ptr != 0)
+                    if (httpGetUrlPath(httpURLPath, path) > 0)
                     {
-                        char* value = ptr + 16;
-                        ptr = strstr(ptr, "\r\n");
+                        // Store the HTTP header
+                        snprintf(httpHeaderBuffer, PACKET_BUFFER_SIZE, "%s", ptr + 1);
+
+                        // Obtain the length of content
+                        size_t contentLength;
+                        ptr = strstr(ptr + 1, HTTP_STRINGS[HTTP_STR_CONTENT_LENGTH]);
                         if (ptr != 0)
                         {
-                            *ptr = 0;
+                            char* value = ptr + 16;
+                            ptr = strstr(ptr, "\r\n");
+                            if (ptr != 0)
+                            {
+                                *ptr = 0;
+                            }
+                            contentLength = atoi(value);
+                        } else {
+                            contentLength = 0;
                         }
-                        contentLength = atoi(value);
-                    } else {
-                        contentLength = 0;
-                    }
 
-                    // Capture the content
-                    size_t size = (&(httpPacketBuffer[httpPacketBufferIndex]) - content);
-                    switch (httpAction)
-                    {
-                        case HTTP_ACTION_PUT :
-                            httpPerformPut(contentLength, content, size);
-                            break;
-                        default :
-                            httpPerformAction(contentLength, content, size);
-                            break;
+                        // Capture the content
+                        size_t size = (&(httpPacketBuffer[httpPacketBufferIndex]) - content);
+                        switch (httpAction)
+                        {
+                            case HTTP_ACTION_PUT :
+                                httpPerformPut(contentLength, content, size);
+                                break;
+                            default :
+                                httpPerformAction(contentLength, content, size);
+                                break;
+                        }
+                    } else {
+                        httpSendHeader(HTTP_STRINGS[HTTP_STR_HTTP_400],
+                            HTTP_STRINGS[HTTP_STR_TEXT_PLAIN], 0);
+                        httpFinishConnection();
                     }
                 }
             }

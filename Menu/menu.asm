@@ -395,6 +395,10 @@ _teensyAction:
     jp z, _textInput
 ; otherwise, menu redraw
 _menuRedraw:
+    ; Validate the saved selection after live updates change the menu size.
+    ; NOTE: Automatic redraws clear the screen, which overwrites register B.
+    ld a,(MEM_ROM)
+    ld b,a
     ld a,(_maxroms+1)
     cp b
     jr nc, _doneSelected
