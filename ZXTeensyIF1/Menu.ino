@@ -35,6 +35,8 @@ static const uint16_t MEM_SPR = 0x4FA;
 static const uint16_t MEM_UNUSED = 0x4F9;
 static const uint16_t MEM_BORDER = 0x4F8;
 static const uint16_t MEM_SP2 = 0x4F6;
+// Keep the drawing-complete flag in sync with MEM_FLAGS in Menu/menu.asm.
+static const uint16_t MEM_FLAGS = 0x1FF7;
 static const uint16_t MEM_MODE = 0x1FF8;
 static const uint16_t MEM_POS = 0x1FFD;
 // Keep the editor's shared buffer and limits in sync with Menu/menu.asm.
@@ -2626,6 +2628,9 @@ FLASHMEM void menuGenerateBrowserHeader()
 // Render menus from flash to leave RAM1 available for bus handling and USB storage.
 FLASHMEM __attribute__((noinline)) void menuGenerate()
 {
+    // Require a completed draw before the next regeneration.
+    menuRamArray[0][MEM_FLAGS] = 0;
+
     // Reset the menu dimensions
     menuEntries = 0;
     menuPage = 0;
@@ -2789,15 +2794,17 @@ void menuInitialiseRam()
 {
     // Initialise menu storage only at cold startup or an explicit hard reset.
     memset((void*)menuRamArray, 0xFF, (MENU_PAGE_COUNT * RAM_PAGE_SIZE));
+    menuRamArray[0][MEM_FLAGS] = 0;
     menuRamArray[0][MEM_MODE] = Z80_MODE_UNKNOWN;
 }
 
 void menuInitialise(volatile uint8_t* romPtr, volatile uint8_t* ramPtr)
 {
     // Store the menu pointers
+    // NOTE: Keep menuEndPtr a final file row clear of the editor, stack and control bytes
     menuPtr = (char*)romPtr;
     menuTxtPtr = (char*)ramPtr;
-    menuEndPtr = menuTxtPtr + RAM_PAGE_SIZE - MENU_STR_LEN;
+    menuEndPtr = menuTxtPtr + MEM_INPUT - MAX_PATH;
     menuHeaderPtr = &(menuPtr[MENU_HEADER_TEXT]);
 
     // Store the version information
@@ -3538,6 +3545,11 @@ inline bool menuIsInGameMenu()
 inline menu_action_t menuGetMenuAction()
 {
     return menuAction;
+}
+
+inline bool menuIsDrawn()
+{
+    return (menuRamArray[0][MEM_FLAGS] == 0x01);
 }
 
 uint8_t menuGetRedrawCommand()

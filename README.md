@@ -344,6 +344,8 @@ a ZXC3 Flash cartridge.
       on the first page. The option appears only while the update file is present.
       Keep the power on until the update finishes and the Spectrum resets.
       See [Updating the firmware](USER_GUIDE.md#updating-the-firmware).
+    * Also copy the matching `ZXTEENSY/MENU.ROM` into the SD card's `ZXTEENSY`
+      directory when updating the Teensy firmware.
 * Pico 2 for HDMI A/V output
     * On PC, hold BOOTSEL and connect the Pico 2, then copy `PICOHDMI.uf2` to the "RP2350" drive
     * On ZXTeensyIF1, copy `PICOHDMI.uf2` to the SD card, then hold
@@ -386,8 +388,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:207224, data:139864, headers:8236   free for files:7771140
-   RAM1: variables:316384, code:158056, padding:5784   free for local variables:44064
+  FLASH: code:207240, data:139864, headers:8220   free for files:7771140
+   RAM1: variables:316384, code:158072, padding:5768   free for local variables:44064
    RAM2: variables:495840  free for malloc/new:28448
 ```
 

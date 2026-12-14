@@ -23,6 +23,7 @@ MEM_OFFSET  EQU MEM_LTBLP - 12;
 MEM_TXTHDR  EQU MEM_OFFSET - 103;
 
 MEM_SP      EQU MEM_ORG + 0x3FF6  ; stack pointer start
+MEM_FLAGS   EQU MEM_ORG + 0x3FF7  ; bit 0: menu drawing complete; keep in sync with Menu.ino
 MEM_MODE    EQU MEM_ORG + 0x3FF8  ; detected state mode: 0=48K, 1=128K, 2=unknown
 MEM_KEYR    EQU MEM_ORG + 0x3FF9  ; key repeat
 MEM_KEYL    EQU MEM_ORG + 0x3FFA  ; last key
@@ -101,6 +102,9 @@ _menu2:
     call _drawMenu          ; render current menu text
     jp _menu100
 _drawMenu:
+    ; Keep shared menu text stable until rendering finishes.
+    xor a
+    ld (MEM_FLAGS),a
     call _txtMem            ; set start txt mem for page
     ld de,MEM_SCR           ; menu header on the first screen line
     exx                     ; alt
@@ -184,6 +188,8 @@ _menuTxt:
     ld de,(MEM_TXT)     ; get text start
     call _pltText       ; plot the text
     exx                 ; norm
+    ld a,0x01
+    ld (MEM_FLAGS),a
     ret
 ; ------------------------------------------+----------------------------------
 ; Colour in selection bar to mimic 128k menu
@@ -405,10 +411,20 @@ _menuRedraw:
     ; out of bounds, reset to first page
     xor a
     ld (MEM_ROM),a
-    ld (MEM_POS),a
-    ld a,1
-    ld (MEM_PAGE),a
 _doneSelected:
+    ; Keep the highlight and displayed page tied to the selected entry.
+    ld a,(MEM_ROM)
+    ld b,1
+_menuPosition:
+    cp PAGE_ENTRIES
+    jr c,_menuPositionDone
+    sub PAGE_ENTRIES
+    inc b
+    jr _menuPosition
+_menuPositionDone:
+    ld (MEM_POS),a
+    ld a,b
+    ld (MEM_PAGE),a
     jp _menu2
 
 ; ------------------------------------------+----------------------------------
@@ -553,6 +569,8 @@ _textInputSend:
     jp _waitForTeensy
 
 _textInputDraw:
+    xor a
+    ld (MEM_FLAGS),a
     ; Clear only the editable row, removing deleted text and the previous cursor.
     ld hl,MEM_SCR+64
     ld b,8
@@ -573,6 +591,8 @@ _textInputClearPixels:
     ld de,MEM_INPUT
     call _pltText
     exx
+    ld a,0x01
+    ld (MEM_FLAGS),a
     ret
 
 ; Decode the Spectrum matrix without depending on the BASIC ROM or sysvars.
@@ -663,6 +683,8 @@ _textKeys:
 ; ------------------------------------------+----------------------------------
 _statePreview:
     push bc
+    xor a
+    ld (MEM_FLAGS),a
     ld a,2
     out (0xBF),a
     ld hl,0x2000
@@ -673,6 +695,8 @@ _statePreview:
     out (0xFE),a
     xor a
     out (0xBF),a
+    ld a,0x01
+    ld (MEM_FLAGS),a
     ld d,0
     jr _modalConfirmRelease
 _browserExpand:

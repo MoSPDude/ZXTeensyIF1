@@ -2916,7 +2916,7 @@ FASTRUN void loop()
         }
 
         // Re-generate and re-draw the menu, when requested
-        if (!isStateOperationActive() && !menuBootstrap && menuRedraw)
+        if (!isStateOperationActive() && !menuBootstrap && menuRedraw && menuIsDrawn())
         {
             menuRedraw = false;
             if (IS_ROM_PAGED(ROM_MENU) && !nmiPending)
