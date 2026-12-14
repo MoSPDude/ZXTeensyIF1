@@ -306,7 +306,7 @@ void httpConsumeAtByte(uint8_t value)
     }
 }
 
-bool httpWaitFor(const char *token, uint32_t timeout = 3000)
+__attribute__((optimize("O3"))) bool httpWaitFor(const char *token, uint32_t timeout = 3000)
 {
     bool found = false;
     size_t index = 0;
@@ -344,7 +344,7 @@ bool httpWaitFor(const char *token, uint32_t timeout = 3000)
     return found;
 }
 
-void httpDrainAtInput()
+__attribute__((optimize("O3"))) void httpDrainAtInput()
 {
     size_t count = 0;
     while (Serial8.available() && (count++ < 256))
@@ -361,7 +361,7 @@ void httpDrainAtInput()
     }
 }
 
-size_t httpSendData(const uint8_t *data, size_t size)
+__attribute__((optimize("O3"))) size_t httpSendData(const uint8_t *data, size_t size)
 {
     size_t totalBytesSent = 0;
     while (size > 0)
@@ -1403,7 +1403,7 @@ void httpQueueHeader(const char* code, const char* type, uint64_t length)
 }
 
 // Keep ESP command waits and UART backpressure outside the filesystem walker.
-void httpServiceSend()
+__attribute__((optimize("O3"))) void httpServiceSend()
 {
     if (httpTxPhase != HTTP_TX_IDLE)
     {
@@ -2177,7 +2177,7 @@ void httpProcessPacket()
     }
 }
 
-bool httpReadByte(uint8_t* value, uint32_t timeout = 3000)
+__attribute__((optimize("O3"))) bool httpReadByte(uint8_t* value, uint32_t timeout = 3000)
 {
     bool result = false;
     uint32_t start = millis();
@@ -2196,7 +2196,7 @@ bool httpReadByte(uint8_t* value, uint32_t timeout = 3000)
     return result;
 }
 
-size_t httpReceiveData(uint8_t connectionId, uint8_t* data, size_t size)
+__attribute__((optimize("O3"))) size_t httpReceiveData(uint8_t connectionId, uint8_t* data, size_t size)
 {
     size_t received = 0;
     if ((connectionId < HTTP_MAX_CONNECTIONS) && (size > 0))
