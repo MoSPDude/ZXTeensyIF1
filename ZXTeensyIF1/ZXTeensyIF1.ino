@@ -1488,6 +1488,8 @@ inline __attribute__((always_inline, optimize("O3"))) void releaseEndedBusStrobe
 
 void setState(run_state_t state_)
 {
+    // Update state and bus state before reset exit
+    globalState = state_;
     switch (state_)
     {
         case STATE_RESET_HARD :
@@ -1511,12 +1513,11 @@ void setState(run_state_t state_)
             resetTrigState = TRIGGER_HOLD;
             resetHardTrigCount = HARD_RESET_DELAY_CNT;
             disableData();
+            enableInternalRom();
             digitalWriteFast(RESET_PIN, 0);
             digitalWriteFast(LED_PIN, 0);
-            enableInternalRom();
             break;
     }
-    globalState = state_;
 }
 
 void sdFatDateTime(uint16_t* date, uint16_t* time)
@@ -2595,6 +2596,12 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     if (menuBootstrap)
     {
         PAGE_IN_ROM(ROM_MENU);
+    }
+
+    // Hold the Spectrum in reset before restarting the selected cartridge.
+    if (performMldReset)
+    {
+        delay(MLD_RESET_HOLD_MS);
     }
 
     // Enable the soft ROM, if present

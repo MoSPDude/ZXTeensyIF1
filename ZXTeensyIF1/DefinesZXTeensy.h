@@ -2,7 +2,7 @@
 #ifndef DEFINES_ZX_TEENSY_H
 #define DEFINES_ZX_TEENSY_H
 
-#define ZXTEENSY_VERSION "20261213"
+#define ZXTEENSY_VERSION "20261214"
 
 #define ENABLE_BUILTIN_ROM_IF1
 #define ENABLE_BUILTIN_ROM_MF128
@@ -65,6 +65,9 @@
 // MLD flash erasure delay
 #define MLD_ERASE_DELAY_MS 25
 #define MLD_ERASE_DELAY_CNT ((MLD_ERASE_DELAY_MS * TEENSY_CLK_FREQ) / (TICK_CYCCNT * 1000))
+
+// Give cartridge-requested Spectrum resets a deliberate hold time
+#define MLD_RESET_HOLD_MS 150
 
 // Tape T-state delay
 #define TAPE_DELAY_CNT (TEENSY_CLK_FREQ / 3500000ULL)
