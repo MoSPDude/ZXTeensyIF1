@@ -571,12 +571,15 @@ static const uint8_t MLD_MAX_SAVE_SECTOR_COUNT = 4;
 static const uint8_t MLD_SECTOR_COUNT = MLD_MAX_PAGE_COUNT * 2;
 static const uint32_t MLD_PULSE_TIMEOUT_CNT =
     (uint32_t)((TEENSY_CLK_FREQ / 1000000ULL) * 32ULL);
+static const uint32_t MLD_FAST_COMMAND_DELAY_CNT =
+    (uint32_t)((TEENSY_CLK_FREQ / 1000000ULL) * 10ULL);
 static const uint32_t MLD_SPECIAL_TIMEOUT_CNT =
     (uint32_t)((TEENSY_CLK_FREQ / 1000000ULL) * 512ULL);
 volatile bool mldPresent = false;
 volatile uint8_t mldSlotCount = 0;
 volatile bool mldCmdLocked = false;
 volatile bool mldCmdDisabled = false;
+volatile bool mldPerformReset = false;
 volatile uint8_t mldCurrentSlot = 1;
 volatile uint8_t mldPreviousSlot = 1;
 volatile mld_eep_program_t mldEepProgram = MLD_EEP_IDLE;
@@ -2184,6 +2187,10 @@ void handleHardStateReset()
 
 FLASHMEM __attribute__((noinline)) void handleStateReset()
 {
+    // Keep cartridge-requested resets separate from menu and physical resets.
+    const bool performMldReset = mldPerformReset && (globalState == STATE_RESET);
+    mldPerformReset = false;
+
     // Clear any pending NMI
     nmiPending = false;
     nmiRomTarget = ROM_ROM0;
@@ -2209,7 +2216,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     if (globalState == STATE_RESET_HARD)
     {
         handleHardStateReset();
-    } else if (afterFirstReset)
+    } else if (afterFirstReset && !performMldReset)
     {
         handleWarmStateReset();
     }
@@ -2257,17 +2264,21 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     mf128Enabled = false;
     mf128ActiveNMI = false;
     zxC2Lock = false;
-    zxC2RomBank = 0x00;
+    if (!performMldReset)
+    {
+        // Preserve the slot and command locks selected before an MLD reset.
+        zxC2RomBank = 0x00;
+        mldCmdLocked = false;
+        mldCmdDisabled = false;
+        mldCurrentSlot = 1;
+        mldPreviousSlot = 1;
+    }
     zxC2ShadowRom = false;
     zxC3Write = false;
     clearZXC3EraseBusySectors();
     zxC3FlashState = ZXC3_FLASH_IDLE;
     zxC3FlashSetup = false;
     zxC3WriteTrigState = TRIGGER_READY;
-    mldCmdLocked = false;
-    mldCmdDisabled = false;
-    mldCurrentSlot = 1;
-    mldPreviousSlot = 1;
     mldClearCommand();
     mldCmdData1 = 0;
     mldCmdData2 = 0;
@@ -2335,15 +2346,19 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     menuBuffer.clear();
     zxC3EraseBuffer.clear();
 
-    // Perform specific actions
-    switch (globalState)
+    // Preserve the loaded cartridge image and configuration for an MLD reset.
+    if (!performMldReset)
     {
-        case STATE_RESET_MENU :
-            handleStateResetMenu();
-            break;
-        default :
-            handleStateResetEntry();
-            break;
+        // Perform specific actions
+        switch (globalState)
+        {
+            case STATE_RESET_MENU :
+                handleStateResetMenu();
+                break;
+            default :
+                handleStateResetEntry();
+                break;
+        }
     }
 
     // Detect if RTC is set
@@ -2492,7 +2507,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
         } else if (snaLoaderPresent)
         {
             PAGE_IN_ROM(ROM_SNA);
-        } else if (mldPresent)
+        } else if (mldPresent && (!performMldReset || (mldCurrentSlot != 33)))
         {
             PAGE_IN_ROM(ROM_MLD);
         }
@@ -2518,7 +2533,7 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
 #endif
 
         // Disable 128K paging via bootstrap, when enabled
-        if (menuDisable128k && !isDeviceDisabled)
+        if (menuDisable128k && !isDeviceDisabled && !performMldReset)
         {
             menuExitDisable128k();
         }
@@ -3567,12 +3582,19 @@ FASTRUN void isrFastGpios()
         }
         if (pulse == MLD_COMMAND_READY)
         {
-            // A decoded write selects the bank for the very next bus cycle.
-            if (!isGlobalStateReset())
+            // Let the sender finish its command routine before changing banks.
+            const uint32_t delay = (mldCmdOpcode < 40) ?
+                MLD_PULSE_TIMEOUT_CNT : MLD_FAST_COMMAND_DELAY_CNT;
+            if (((pins & (RD_PIN_BITMASK | WR_PIN_BITMASK)) ==
+                (RD_PIN_BITMASK | WR_PIN_BITMASK)) &&
+                ((cycle - mldPulseCycle) >= delay))
             {
-                mldRunCommand(mldCmdOpcode);
+                if (!isGlobalStateReset())
+                {
+                    mldRunCommand(mldCmdOpcode);
+                }
+                mldClearCommand();
             }
-            mldClearCommand();
             releaseEndedBusStrobe();
         } else if (((pins & (RD_PIN_BITMASK | WR_PIN_BITMASK)) ==
             (RD_PIN_BITMASK | WR_PIN_BITMASK)) && !isGlobalStateReset())
@@ -3661,6 +3683,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
         {
             // Handle Dandanator command modes, when not programming
             if ((mldEepProgram == MLD_EEP_IDLE) && !mldCmdDisabled &&
+                (mldPulseState != MLD_COMMAND_READY) &&
                 (zxC3FlashState != ZXC3_FLASH_WRITE))
             {
                 bool hasCommand = false;
@@ -3739,6 +3762,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                 }
                 if (hasCommand)
                 {
+                    mldPulseCycle = ARM_DWT_CYCCNT;
                     mldPulseState = MLD_COMMAND_READY;
                     return;
                 }

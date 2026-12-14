@@ -250,6 +250,7 @@ void mldRunCommand(uint8_t command)
                 case 36 :
                     // Reset spectrum command
                     mldClearEepProgram();
+                    mldPerformReset = true;
                     setState(STATE_RESET);
                     break;
                 case 37 :
@@ -287,6 +288,7 @@ void mldRunCommand(uint8_t command)
                     if ((mldCmdData2 & 0x01) != 0)
                     {
                         mldClearEepProgram();
+                        mldPerformReset = true;
                         setState(STATE_RESET);
                     }
                     break;
