@@ -776,12 +776,16 @@ running game.
 
 1. Select each trainer you want to enable. A tick marks a selected trainer;
    selecting it again clears the tick.
-2. Choose **Apply Selected POKEs** to apply the checked trainers and resume the
-   session.
+2. Choose **Apply Selected POKEs**. If a selected trainer asks for a value, enter
+   a decimal number from **0 to 255** at its **trainer name:** prompt and press
+   **Enter**. Each value is requested separately. **Caps Shift + Space** cancels
+   and returns to the trainer selector without applying any POKEs.
+   After all requested values are accepted, the checked trainers are applied and
+   the session resumes.
 3. Choose **Back** if you want to leave without applying them.
 
-The apply option appears when at least one trainer is selected. Trainers that
-ask for a value using POK value `256` are not supported and cannot be enabled.
+The apply option appears when at least one trainer is selected. POK value `256`
+asks for a value when applying the selected trainers.
 Slot **15** is reserved for applying trainers and is not a user save slot.
 
 ## About ZXTeensyIF1

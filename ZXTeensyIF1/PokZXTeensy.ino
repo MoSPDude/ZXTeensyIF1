@@ -5,9 +5,10 @@ static const uint8_t POKE_MAX_TRAINERS = (POKE_MAX_RECORDS - 3);
 static const size_t POKE_SELECTION_SIZE = ((POKE_MAX_TRAINERS + 7) / 8);
 
 uint8_t pokeTrainerSelected[POKE_SELECTION_SIZE];
-uint8_t pokeTrainerUnsupported[POKE_SELECTION_SIZE];
 uint8_t pokeTrainerCount = 0;
 uint16_t pokeRecordCount = 0;
+uint16_t pokeInputCount = 0;
+uint16_t pokeInputIndex = 0;
 uint8_t pokeSelectedBankMask = 0;
 bool pokeApplyRequested = false;
 
@@ -19,11 +20,6 @@ bool pokeGetBit(const uint8_t* bits, uint8_t index)
 void pokeToggleBit(uint8_t* bits, uint8_t index)
 {
     bits[index >> 3] ^= (1 << (index & 0x07));
-}
-
-void pokeSetBit(uint8_t* bits, uint8_t index)
-{
-    bits[index >> 3] |= (1 << (index & 0x07));
 }
 
 bool pokeReadLine(File& file, char* line)
@@ -117,6 +113,7 @@ FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
     bool errorReported = false;
     int16_t trainer = -1;
     uint16_t recordCount = 0;
+    uint16_t inputCount = 0;
     uint32_t lineNumber = 0;
     char line[MAX_PATH];
     while (true)
@@ -188,15 +185,30 @@ FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
                 errorReported = true;
                 break;
             }
-            if (value > 0xFF)
+            if (value == 256)
             {
-                pokeSetBit(pokeTrainerUnsupported, trainer);
-                value = 0xFF;
+                // Keep prompted values outside the trainer names and patch records.
+                if (onRequestApply)
+                {
+                    if ((inputCount >= pokeInputCount) ||
+                        (pokeInputTrainers[inputCount] != trainer))
+                    {
+                        menuPrintDebug(false, F_CSTR("POK input changed at line %d"),
+                            lineNumber);
+                        errorReported = true;
+                        break;
+                    }
+                    value = pokeInputValues[inputCount];
+                } else {
+                    pokeInputTrainers[inputCount] = trainer;
+                    pokeInputValues[inputCount] = 0;
+                }
+                ++inputCount;
             }
             if (onRequestApply)
             {
                 // Create the records to apply the POKEs
-                poke_record_t* record = &(pokeTrainerRecords[recordCount++]);
+                poke_record_t* record = &(pokeTrainerRecords[recordCount]);
                 record->selected = 0x00;
                 record->trainer = trainer;
                 record->bank = bank;
@@ -204,6 +216,7 @@ FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
                 record->address = address;
                 record->value = value;
             }
+            ++recordCount;
             if (line[0] == 'Z')
             {
                 trainerOpen = false;
@@ -215,7 +228,8 @@ FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
             {
                 ++ptr;
             }
-            if (trainerOpen || (trainer < 0) || (*ptr != 0))
+            if (trainerOpen || (trainer < 0) || (*ptr != 0) ||
+                (onRequestApply && (inputCount != pokeInputCount)))
             {
                 menuPrintDebug(false, F_CSTR("Invalid POK end at line %d"),
                     lineNumber);
@@ -242,9 +256,11 @@ FLASHMEM bool pokeParseFile(const char* pokeFilePath, const bool onRequestApply)
     {
         pokeTrainerCount = trainer + 1;
         pokeRecordCount = recordCount;
+        pokeInputCount = inputCount;
     } else {
         pokeTrainerCount = 0;
         pokeRecordCount = 0;
+        pokeInputCount = 0;
     }
     return success;
 }
@@ -253,10 +269,11 @@ bool pokeOpenFile(const char* path)
 {
     pokeTrainerCount = 0;
     pokeRecordCount = 0;
+    pokeInputCount = 0;
+    pokeInputIndex = 0;
     pokeSelectedBankMask = 0;
     pokeApplyRequested = false;
     memset(pokeTrainerSelected, 0, sizeof(pokeTrainerSelected));
-    memset(pokeTrainerUnsupported, 0, sizeof(pokeTrainerUnsupported));
     return pokeParseFile(path, false);
 }
 
@@ -285,8 +302,7 @@ bool pokeHasSelectedTrainers()
 
 bool pokeToggleTrainer(uint8_t trainer)
 {
-    if ((trainer < pokeTrainerCount) &&
-        !pokeGetBit(pokeTrainerUnsupported, trainer))
+    if (trainer < pokeTrainerCount)
     {
         pokeToggleBit(pokeTrainerSelected, trainer);
         return true;
@@ -294,12 +310,51 @@ bool pokeToggleTrainer(uint8_t trainer)
     return false;
 }
 
+void pokeBeginInput()
+{
+    pokeInputIndex = 0;
+}
+
+bool pokeHasPendingInput()
+{
+    while ((pokeInputIndex < pokeInputCount) &&
+        !pokeIsTrainerSelected(pokeInputTrainers[pokeInputIndex]))
+    {
+        ++pokeInputIndex;
+    }
+    return (pokeInputIndex < pokeInputCount);
+}
+
+uint8_t pokeGetInputTrainer()
+{
+    return pokeInputTrainers[pokeInputIndex];
+}
+
+bool pokeSetInputValue(const char* text)
+{
+    char* ptr = (char*)text;
+    uint32_t value;
+    bool success = (pokeHasPendingInput() &&
+        pokeParseNumber(&ptr, 255, &value) && (*ptr == 0));
+    if (success)
+    {
+        pokeInputValues[pokeInputIndex++] = value;
+    }
+    return success;
+}
+
 bool pokeRequestApply(const char* path)
 {
-    if (pokeHasSelectedTrainers() && pokeParseFile(path, true))
+    if (pokeHasSelectedTrainers() && !pokeHasPendingInput())
     {
-        pokeApplyRequested = true;
-        return true;
+        if (pokeParseFile(path, true))
+        {
+            pokeApplyRequested = true;
+            return true;
+        } else {
+            // Restore the trainer menu after patch preparation reused its names.
+            pokeOpenFile(path);
+        }
     }
     return false;
 }

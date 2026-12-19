@@ -82,7 +82,9 @@ typedef enum {
     MENU_ACTION_IN_GAME_MF128,
     MENU_ACTION_IN_GAME_DIVMMC,
     MENU_ACTION_IN_GAME_RESET,
-    MENU_ACTION_IN_GAME_RECORD_TAPE
+    MENU_ACTION_IN_GAME_RECORD_TAPE,
+    MENU_ACTION_POK_INPUT_CANCEL,
+    MENU_ACTION_POK_INPUT_DONE
 } menu_action_t;
 
 typedef enum {
@@ -349,11 +351,18 @@ typedef struct {
     bool isDirectory;
 } browser_sort_entry_t;
 
+typedef struct {
+    char trainerNames[BROWSER_SORT_ENTRY_LIMIT][MENU_STR_LEN];
+    uint8_t inputTrainers[POKE_MAX_RECORDS];
+    uint8_t inputValues[POKE_MAX_RECORDS];
+} poke_menu_storage_t;
+
 // Menu dynamic lists and menu specific behaviours can share the same scratch RAM
 // buffers as they do not overlap, so share their RAM2 allocation
 // NOTE: The HTTP menu owns this storage until its server has stopped.
 typedef union {
     char dynamicList[BROWSER_SORT_ENTRY_LIMIT][MENU_STR_LEN];
+    poke_menu_storage_t pokeMenu;
     state_device_data_t restoreDevice;
     poke_record_t trainerRecords[POKE_MAX_RECORDS];
     browser_sort_entry_t sortEntries[BROWSER_SORT_ENTRY_LIMIT];
@@ -362,12 +371,16 @@ typedef union {
 
 static_assert(sizeof(http_workspace_t) <= sizeof(browser_sort_entry_t) * BROWSER_SORT_ENTRY_LIMIT,
     "File jobs must fit the existing browser scratch allocation");
+static_assert(sizeof(poke_menu_storage_t) <= sizeof(browser_sort_entry_t) * BROWSER_SORT_ENTRY_LIMIT,
+    "POK input must fit the existing browser scratch allocation");
 
 DMAMEM menu_scratch_storage_t menuScratchStorage;
 
 #define menuDynamicList menuScratchStorage.dynamicList
 #define stateRestoreDevice menuScratchStorage.restoreDevice
 #define pokeTrainerRecords menuScratchStorage.trainerRecords
+#define pokeInputTrainers menuScratchStorage.pokeMenu.inputTrainers
+#define pokeInputValues menuScratchStorage.pokeMenu.inputValues
 #define browserSortEntries menuScratchStorage.sortEntries
 #define httpWorkspace menuScratchStorage.http
 

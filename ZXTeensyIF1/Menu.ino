@@ -84,6 +84,7 @@ typedef enum {
     MENU_TYPE_BROWSER_MOUNT_DSK,
     MENU_TYPE_BROWSER_MOUNT_MDR,
     MENU_TYPE_POK_BROWSER,
+    MENU_TYPE_POK_INPUT,
     MENU_TYPE_HTTP_SERVER,
     MENU_TYPE_IN_GAME,
     MENU_TYPE_TAPE_BROWSER,
@@ -985,6 +986,50 @@ char* menuGeneratePokBrowser(char* ptr)
         }
     }
     return ptr;
+}
+
+char* menuGeneratePokInput(char* ptr)
+{
+    char label[MENU_STR_LEN + 1];
+    snprintf(label, sizeof(label), "%s:",
+        menuDynamicList[pokeGetInputTrainer()]);
+    ptr = menuInsertSetting(MENU_ACTION_POK_INPUT_CANCEL, 0, ptr, label, 0);
+    // Let the ROM edit the value while keeping the trainer prompt visible.
+    ptr = menuInsertSetting(MENU_ACTION_POK_INPUT_DONE, 0, ptr, "", 0);
+    ptr = menuInsertSpacer(ptr);
+    ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+        MENU_STRINGS[STRING_POK_INPUT_RANGE], 0);
+    return menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP, ptr,
+        MENU_STRINGS[STRING_TEXT_INPUT_HELP], 0);
+}
+
+void menuPokInputBegin()
+{
+    menuTxtPtr[MEM_INPUT] = CHAR_BORDER;
+    menuTxtPtr[MEM_INPUT + 1] = '|';
+    menuTxtPtr[MEM_INPUT + 2] = 0;
+    menuTxtPtr[MEM_INPUT_LEN] = 0;
+    menuTxtPtr[MEM_INPUT_MAX] = 3;
+    menuTxtPtr[MEM_INPUT_KIND] = 0;
+    menuCurrent = MENU_TYPE_POK_INPUT;
+}
+
+bool menuPokRequestApply()
+{
+    bool complete = false;
+    if (pokeHasPendingInput())
+    {
+        menuPokInputBegin();
+    } else {
+        menuCurrent = MENU_TYPE_POK_BROWSER;
+        if (pokeRequestApply(menuBrowserPath))
+        {
+            menuCurrent = menuTopMenu;
+            menuAction = MENU_ACTION_IN_GAME_APPLY_POK;
+            complete = true;
+        }
+    }
+    return complete;
 }
 
 char* menuGenerateInGameSettings(char* ptr)
@@ -2685,6 +2730,10 @@ FLASHMEM __attribute__((noinline)) void menuGenerate()
             menuGenerateBrowserHeader();
             textPtr = menuStorageInputMenu(textPtr);
             break;
+        case MENU_TYPE_POK_INPUT :
+            menuGenerateBrowserHeader();
+            textPtr = menuGeneratePokInput(textPtr);
+            break;
         case MENU_TYPE_BROWSER_OPEN_ROM :
             menuGenerateBrowserHeader();
             textPtr = menuGenerateBrowserOpenRom(textPtr);
@@ -3476,6 +3525,20 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
         case MENU_ACTION_POK_TOGGLE_TRAINER :
             pokeToggleTrainer((uint8_t)entryIndex);
             break;
+        case MENU_ACTION_POK_INPUT_CANCEL :
+            menuCurrent = MENU_TYPE_POK_BROWSER;
+            break;
+        case MENU_ACTION_POK_INPUT_DONE :
+            if (pokeSetInputValue(menuTxtPtr + MEM_INPUT + 1))
+            {
+                if (menuPokRequestApply())
+                {
+                    return true;
+                }
+            } else {
+                menuPokInputBegin();
+            }
+            break;
         case MENU_ACTION_SELECT_SAVE_SLOT :
             if (stateSaveSlot != entryIndex)
             {
@@ -3518,9 +3581,9 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
             stateSaveSlot = entryIndex;
             return true;
         case MENU_ACTION_IN_GAME_APPLY_POK :
-            if (pokeRequestApply(menuBrowserPath))
+            pokeBeginInput();
+            if (menuPokRequestApply())
             {
-                menuCurrent = menuTopMenu;
                 return true;
             }
             break;
@@ -3554,7 +3617,8 @@ inline bool menuIsDrawn()
 
 uint8_t menuGetRedrawCommand()
 {
-    return ((menuCurrent == MENU_TYPE_TEXT_INPUT) ?
+    return (((menuCurrent == MENU_TYPE_TEXT_INPUT) ||
+        (menuCurrent == MENU_TYPE_POK_INPUT)) ?
         MENU_ROM_CMD_TEXT_INPUT : MENU_ROM_CMD_REDRAW);
 }
 
