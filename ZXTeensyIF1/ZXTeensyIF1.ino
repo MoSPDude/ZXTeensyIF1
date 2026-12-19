@@ -3039,6 +3039,9 @@ FASTRUN void loop()
                     uint8_t data = 0;
                     uint32_t dpadButtons;
                     uint32_t buttons = usbJoystick.getButtons();
+                    const static uint8_t xboxDpadMap[16] = { 0x00,
+                        0x08, 0x04, 0x0C, 0x02, 0x0A, 0x06, 0x0E,
+                        0x01, 0x09, 0x05, 0x0D, 0x03, 0x0B, 0x07, 0x0F };
                     switch (usbJoystick.joystickType())
                     {
                         case JoystickController::PS3 :
@@ -3062,11 +3065,14 @@ FASTRUN void loop()
                                 {
                                     data |= 0x20;
                                 }
-                                if (buttons & 0x2000)
+
+                                // Use R2/L2 as additional Fire 3/4 buttons,
+                                // without releasing the face buttons
+                                if (buttons & (0x2000 | 0x0200))
                                 {
                                     data |= 0x40;
                                 }
-                                if (buttons & 0x1000)
+                                if (buttons & (0x1000 | 0x0100))
                                 {
                                     data |= 0x80;
                                 }
@@ -3089,28 +3095,96 @@ FASTRUN void loop()
                             if (gamepadButtons)
                             {
                                 data |= (buttons & 0x0F) << 4;
+
+                                // Use R2/L2 as additional Fire 3/4 buttons
+                                data |= (buttons & 0x80) >> 1;
+                                data |= (buttons & 0x40) << 1;
                             } else if (buttons & 0x0F)
                             {
                                 data |= 0x10;
                             }
                             break;
-                        default :
+                        case JoystickController::SWITCH :
+                            // Map the Pro Controller's full reports to Kempston input.
+                            // NOTE: Axis 9 is accelerometer data in this report mode.
+                            if (usbJoystick.getReportID() == 0x30)
+                            {
+                                dpadButtons = (buttons & 0x0F0000) >> 16;
+                                if (dpadButtons != 0)
+                                {
+                                    const static uint8_t dpadMap[16] = { 0x00,
+                                        0x04, 0x08, 0x0C, 0x01, 0x05, 0x09, 0x0D,
+                                        0x02, 0x06, 0x0A, 0x0E, 0x03, 0x07, 0x0B, 0x0F };
+                                    data |= dpadMap[dpadButtons];
+                                }
+                                if (gamepadButtons)
+                                {
+                                    // Match the PS3/PS4 face-button positions: Y, B, A, X.
+                                    data |= (buttons & 0x01) << 4;
+                                    data |= (buttons & 0x04) << 3;
+                                    data |= (buttons & 0x08) << 3;
+                                    data |= (buttons & 0x02) << 6;
+
+                                    // Use ZR/ZL as additional Fire 3/4 buttons.
+                                    data |= (buttons & 0x000080) >> 1;
+                                    data |= (buttons & 0x800000) >> 16;
+                                } else if (buttons & 0x0F)
+                                {
+                                    data |= 0x10;
+                                }
+                            }
+                            break;
+                        case JoystickController::XBOX360 :
+                            // D-Pad
+                            dpadButtons = buttons & 0x000F;
+                            if (dpadButtons != 0)
+                            {
+                                data |= xboxDpadMap[dpadButtons];
+                            }
+                            if (gamepadButtons)
+                            {
+                                data |= (buttons & 0xF000) >> 8;
+
+                                // Use R2/L2 as additional Fire 3/4 buttons
+                                if (usbJoystick.getAxis(5) > 30)
+                                {
+                                    data |= 0x40;
+                                }
+                                if (usbJoystick.getAxis(4) > 30)
+                                {
+                                    data |= 0x80;
+                                }
+                            } else if (buttons & 0xF000)
+                            {
+                                data |= 0x10;
+                            }
+                            break;
+                        case JoystickController::XBOXONE :
                             // D-Pad
                             dpadButtons = (buttons & 0xF00) >> 8;
                             if (dpadButtons != 0)
                             {
-                                const static uint8_t dpadMap[16] = { 0x00,
-                                    0x08, 0x04, 0x0C, 0x02, 0x0A, 0x06, 0x0E,
-                                    0x01, 0x09, 0x05, 0x0D, 0x03, 0x0B, 0x07, 0x0F };
-                                data |= dpadMap[dpadButtons];
+                                data |= xboxDpadMap[dpadButtons];
                             }
                             if (gamepadButtons)
                             {
                                 data |= (buttons & 0xF0);
+
+                                // Use R2/L2 as additional Fire 3/4 buttons
+                                if (usbJoystick.getAxis(4) > 120)
+                                {
+                                    data |= 0x40;
+                                }
+                                if (usbJoystick.getAxis(3) > 120)
+                                {
+                                    data |= 0x80;
+                                }
                             } else if (buttons & 0xF0)
                             {
                                 data |= 0x10;
                             }
+                            break;
+                        default :
                             break;
                     }
 #ifdef ENABLE_JOYSTICK_DEBUG

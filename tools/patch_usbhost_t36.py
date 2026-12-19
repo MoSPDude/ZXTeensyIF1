@@ -10,6 +10,7 @@ import argparse
 import difflib
 import os
 from pathlib import Path
+import re
 import sys
 
 
@@ -97,6 +98,25 @@ def patch_serial(source):
     return source[:start] + body + source[end:]
 
 
+def patch_joystick(source):
+    declaration = "JoystickController::product_vendor_mapping_t JoystickController::pid_vid_mapping[] = {"
+    start, end = function_span(source, declaration)
+    body = source[start:end]
+    # Inspect active entries so a commented example cannot suppress registration.
+    entries = re.sub(r"//[^\n]*|/\*.*?\*/", "", body, flags=re.DOTALL)
+    mappings = list(re.finditer(
+        r"\{\s*0x2dc8\s*,\s*0x200a\s*,\s*([^{}]+)\}", entries, re.IGNORECASE))
+    if mappings:
+        fields = [field.strip() for field in mappings[0].group(1).split(",")]
+        if len(mappings) != 1 or fields != ["XBOXONE", "false"]:
+            raise ValueError("Unexpected 8BitDo M30 joystick mapping")
+    else:
+        # Register the M30 so its USB interface is claimed as an Xbox One controller.
+        entry = "    { 0x2dc8, 0x200a, XBOXONE, false },  // 8BitDo M30 Wired Controller for Xbox One"
+        body = body.replace(declaration, declaration + "\n" + entry, 1)
+    return source[:start] + body + source[end:]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path,
@@ -111,8 +131,9 @@ def main():
         parser.error(str(error))
     print("USBHost_t36 library: " + str(library))
     changes = []
-    # Validate both files before writing either of them.
-    for name, patch in (("ehci.cpp", patch_ehci), ("serial.cpp", patch_serial)):
+    # Validate all files before writing any of them.
+    for name, patch in (("ehci.cpp", patch_ehci), ("serial.cpp", patch_serial),
+                        ("joystick.cpp", patch_joystick)):
         path = library / name
         try:
             original = path.read_bytes()

@@ -435,7 +435,7 @@ with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a
 
 ### USBHost_t36 library patches
 
-The project uses three fixes to the USBHost_t36 library bundled with the Teensy core.
+The project uses four patches to the USBHost_t36 library bundled with the Teensy core.
 Preview, apply and verify them from the repository root using Python 3.
 On Windows (PowerShell or Command Prompt):
 
@@ -477,19 +477,47 @@ after updating or reinstalling the core, then compile cleanly.
 * In `ehci.cpp`, give `periodictable` its own `.bss.usb_periodictable` section,
   retaining its required 4096-byte alignment. This lets the linker place the
   table independently and avoids alignment padding inside LTO's shared `.bss`.
+* In `joystick.cpp`, register the 8BitDo M30 Wired Controller for Xbox One
+  (`VID_2DC8`, `PID_200A`) as an `XBOXONE` controller so USBHost_t36 claims it.
+
+## USB gamepad support
+
+All supported gamepads use the D-pad for movement, including diagonals, and the
+four face buttons for fire.
+
+With "Enable Fire 2/3/4 buttons" disabled, any face button produces Fire 1.
+When enabled, the buttons map as follows:
+
+| Controller | Fire 1 | Fire 2 | Fire 3 | Fire 4 |
+| --- | --- | --- | --- | --- |
+| PS3 | Square | Cross | Circle or R2 | Triangle or L2 |
+| PS4 | Square | Cross | Circle or R2 | Triangle or L2 |
+| Xbox One | A | B | X or RT | Y or LT |
+| Xbox 360 wireless | A | B | X or RT | Y or LT |
+| Switch Pro | Y | B | A or ZR | X or ZL |
+
+The Switch Pro mapping follows the PS3/PS4 face-button positions. Right triggers
+also produce Fire 3, and left triggers produce Fire 4, when "Enable Fire 2/3/4
+buttons" is enabled. Analogue sticks and shoulder bumpers are not mapped.
+
+Xbox 360 wireless controllers use a USB wireless receiver. Switch Pro controllers
+connect by USB and use the full input report mode selected by USBHost_t36.
+Switch simple reports and wired Xbox 360 controllers are not supported by these
+mappings.
 
 ### 3rd party Xbox One USB gamepads
 
-You will need to find and add the USB PID:VID code for the controller to the USBHost_t36
-library.
+The library patcher above already registers the "8BitDo M30 Wired Controller for
+Xbox One". Other third-party Xbox One gamepads may need their USB VID/PID added
+to the USBHost_t36 library.
 
 In the case of my "8BitDo M30 Wired Controller for Xbox One", under Windows 11
 Device Manager, it was the "Xbox Peripherals > Xbox Gaming Device" *NOT* the
 (virtual) HID device. Right click the device, select Properties, then Details and
 select "Hardware IDs" to find it listed as "USB\VID_2DC8&PID_200A&..."
 
-Once found, add the USB PID:VID code to %LOCALAPPDATA%\Arduino15\packages\teensy\hardware\avr\1.62.0\libraries\USBHost_t36\joystick.cpp,
-under JoystickController::pid_vid_mapping ,
+For another controller, add its USB VID/PID to %LOCALAPPDATA%\Arduino15\packages\teensy\hardware\avr\1.62.0\libraries\USBHost_t36\joystick.cpp,
+under JoystickController::pid_vid_mapping, following the M30 entry added by the patcher:
 
 ```
     { 0x2dc8, 0x200a, XBOXONE, false },  // 8BitDo M30 Wired Controller for Xbox One
