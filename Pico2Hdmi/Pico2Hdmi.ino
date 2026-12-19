@@ -6,6 +6,7 @@
 #include <hardware/timer.h>
 
 #include "AudioSynth.h"
+#include "Sp0256.h"
 #include "CommandProtocol.h"
 #include "EmulationState.h"
 #include "RasterEvents.h"
@@ -200,6 +201,15 @@ void serviceUsbCommands() {
   size_t packets = 0;
   while (usbStagingCount >= kUsbPacketSize &&
          packets < kUsbPacketsPerService) {
+    const uint8_t *packet = usbStagingBuffer + usbStagingTail;
+    const bool reset = packet[0] == 0xff && packet[1] == 0xff && packet[2] == 0xff;
+    const bool speechReset = packet[0] == (zx::kUspeechControlAddress & 0xff) &&
+        packet[1] == (zx::kUspeechControlAddress >> 8) && packet[2] <= zx::kUspeechBeginRom;
+    // Bound queued speech without dropping allophones during USB bursts.
+    // Reset packets can always clear a stalled or invalid speech stream.
+    if (!zx::uspeech.canAcceptPacket() && !reset && !speechReset) {
+      break;
+    }
     // The staging buffer and tail are packet-aligned, so a packet never wraps.
     zx::commandParser.pushPacket(usbStagingBuffer + usbStagingTail,
                                  kUsbPacketSize);

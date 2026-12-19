@@ -16,6 +16,9 @@
 #include "MdrZXTeensy.h"
 #include "PrinterZXTeensy.h"
 #include "DefinesZXTeensy.h"
+#ifdef HDMI_CDC_OUTPUT
+#include "UspeechTiming.h"
+#endif
 #include "FileOperationsZXTeensy.h"
 
 extern "C" volatile uint32_t systick_millis_count;
@@ -128,6 +131,7 @@ typedef enum {
     BANK_MF128  = 0x0020,
     BANK_DIVMMC = 0x0040,
     BANK_LPRINT = 0x0080,
+    BANK_USPEECH = 0x0400,
     BANK_MENU   = 0x0100,
     BANK_RAM    = 0x0200
 } bank_select_t;
@@ -151,6 +155,8 @@ typedef enum {
     ROM_ZXC2,
     ROM_MLD,
     ROM_SNA,
+    // ROM_USPEECH uses a separate 2KB ROM array
+    ROM_USPEECH,
     // Menu ROM as highest priority
     ROM_MENU
 } rom_select_t;
@@ -334,6 +340,9 @@ typedef struct __attribute__((packed)) {
     uint8_t mldCmdDisabled;
     uint8_t mldCurrentSlot;
     uint8_t mldPreviousSlot;
+    uint8_t uspeechPresent;
+    uint8_t uspeechEnabled;
+    uint8_t uspeechPitch;
 } state_device_data_t;
 
 typedef struct {
@@ -474,6 +483,10 @@ volatile uint32_t buttonTrigExitCount = 0;
 static const uint16_t RAM_PAGE_SIZE = 0x2000;
 static const uint16_t ROM_PAGE_SIZE = (RAM_PAGE_SIZE * 2);
 static const uint16_t LPRINT_ROM_SIZE = 0x800;
+#ifdef HDMI_CDC_OUTPUT
+static const uint16_t USPEECH_ROM_SIZE = 0x800;
+volatile uint8_t uspeechRom[USPEECH_ROM_SIZE] __attribute__((aligned(16)));
+#endif
 volatile uint8_t lprintRom[LPRINT_ROM_SIZE] __attribute__((aligned(16)));
 volatile uint8_t romArray[ROM_PAGE_COUNT][RAM_PAGE_SIZE] __attribute__((aligned(16))) = {
     {}, // ROM_PAGE_ROM0
@@ -813,7 +826,7 @@ static const uint8_t CDC_FRAME_SETTLING_COUNT = 2;
 // HDMI A/V over USB Serial (CDC) buffers
 USBSerial hdmiCdc(usbHost);
 DMAMEM RingBuffer<CDC_BUFFER_SIZE> hdmiCdcBuffer;
-alignas(4) uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] = {};
+uint8_t hdmiCdcOutputPacket[CDC_PACKET_SIZE] __attribute__((aligned(4)));
 
 // Beeper over HDMI CDC
 volatile bool hdmiTapeFeedback = false;
@@ -824,7 +837,7 @@ volatile uint32_t hdmiCdcBeeperEarHighCycles = 0;
 volatile uint32_t hdmiCdcBeeperMicHighCycles = 0;
 
 // Beeper sampling over HDMI CDC
-alignas(4) DMAMEM uint8_t hdmiCdcAudioBuffer[CDC_AUDIO_BUFFER_SIZE];
+DMAMEM uint8_t hdmiCdcAudioBuffer[CDC_AUDIO_BUFFER_SIZE] __attribute__((aligned(4)));
 uint16_t hdmiCdcAudioRead = 0;
 uint16_t hdmiCdcAudioWrite = 0;
 uint16_t hdmiCdcAudioCount = 0;
@@ -833,21 +846,46 @@ uint32_t hdmiCdcAudioEarHighCycles = 0;
 uint32_t hdmiCdcAudioMicHighCycles = 0;
 uint32_t hdmiCdcAudioRemainder = 0;
 uint32_t hdmiCdcAudioWaitCycles = 0;
-volatile uint32_t hdmiCdcAudioOverflows = 0;
-volatile uint32_t hdmiCdcAudioLateSamples = 0;
 bool hdmiCdcLastPacketWasAudio = false;
 
 // SpecDrum over HDMI CDC
 volatile bool specDrumPresent = false;
 volatile bool specDrumEnabled = false;
 volatile uint8_t specDrumData = 0x80;
-alignas(4) DMAMEM uint8_t hdmiCdcSpecDrumBuffer[CDC_AUDIO_BUFFER_SIZE];
+DMAMEM uint8_t hdmiCdcSpecDrumBuffer[CDC_AUDIO_BUFFER_SIZE] __attribute__((aligned(4)));
 uint16_t hdmiCdcSpecDrumRead = 0;
 uint16_t hdmiCdcSpecDrumWrite = 0;
 uint16_t hdmiCdcSpecDrumCount = 0;
-volatile uint32_t hdmiCdcSpecDrumOverflows = 0;
 bool hdmiCdcSpecDrumStreaming = false;
 bool hdmiCdcLastAudioWasSpecDrum = false;
+
+// Currah MicroSpeech
+static const uint16_t USPEECH_ROM_ADDRESS = 0xD000;
+static const uint16_t USPEECH_ALLOPHONE_ADDRESS = 0xF000;
+static const uint16_t USPEECH_CONTROL_ADDRESS = 0xFFF0;
+static const uint16_t USPEECH_PITCH_ADDRESS = 0xFFF1;
+static const uint8_t USPEECH_DISABLE = 0;
+static const uint8_t USPEECH_BEGIN_ROM = 1;
+static const uint8_t USPEECH_ENABLE = 2;
+volatile bool uspeechPresent = false;
+volatile bool uspeechEnabled = false;
+volatile uint8_t uspeechPitch = 0;
+alignas(4) volatile uint32_t uspeechStatus = 1;
+volatile uint8_t uspeechAllophone = 0;
+DMAMEM uint8_t uspeechAl2[USPEECH_ROM_SIZE];
+RingBuffer<96> uspeechCommands;
+UspeechTiming uspeechTiming;
+uint32_t uspeechTimingRequest = 0;
+enum uspeech_hdmi_state_t {
+    USPEECH_HDMI_IDLE,
+    USPEECH_HDMI_DISABLE,
+    USPEECH_HDMI_BEGIN,
+    USPEECH_HDMI_ROM,
+    USPEECH_HDMI_ENABLE,
+    USPEECH_HDMI_PITCH
+};
+uspeech_hdmi_state_t uspeechHdmiState = USPEECH_HDMI_IDLE;
+uint16_t uspeechUploadOffset = 0;
 
 // ULA/ULAPlus/Timex over HDMI CDC
 bool hdmiCdcYieldActive = false;
@@ -890,6 +928,10 @@ FASTRUN void isrNmiReadEvent() __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrNmiPageEvent(rom_select_t target, bool dataDriven) __attribute__((noinline, hot, optimize("O3")));
 inline void isrPortReadEvent(uint32_t gpioSix) __attribute__((always_inline, hot, optimize("O3")));
 FASTRUN void isrDivMmcM1Event(uint16_t address) __attribute__((noinline, hot, optimize("O3")));
+#ifdef HDMI_CDC_OUTPUT
+FASTRUN void isrUspeechReadEvent(uint16_t address) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void isrUspeechWriteEvent(uint16_t address, uint8_t data) __attribute__((noinline, hot, optimize("O3")));
+#endif
 
 // Optimised task loop functions
 FASTRUN void loop() __attribute__((hot, optimize("O3")));
@@ -927,6 +969,9 @@ inline void writeRomData(uint16_t address) __attribute__((always_inline, hot, op
 inline void writePagedRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline void writeDivMmcRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline void writeZXC2RomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
+#ifdef HDMI_CDC_OUTPUT
+inline void writeUspeechRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
+#endif
 inline uint8_t getZXC3EraseSector(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline bool isZXC3EraseBusyAddress(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline void setZXC3EraseBusySector(uint8_t sector) __attribute__((always_inline, hot, optimize("O3")));
@@ -2097,6 +2142,19 @@ FLASHMEM __attribute__((noinline)) void handleStateResetEntry()
                     lprintPresent = false;
                 }
 
+#ifdef HDMI_CDC_OUTPUT
+                // Load MicroSpeech ROM
+                if ((loadRomImage(USPEECH_ROM_PATH, (char *)uspeechRom,
+                        USPEECH_ROM_SIZE) > 0) &&
+                    loadRomImage(USPEECH_AL2_PATH, (char *)uspeechAl2,
+                        USPEECH_ROM_SIZE) >= USPEECH_ROM_SIZE)
+                {
+                    romArrayPresent |= BANK_USPEECH;
+                } else {
+                    uspeechPresent = false;
+                }
+#endif
+
                 // Load menu ROM
                 if (loadRomImage(MENU_ROM_PATH, (char *)romArray[ROM_PAGE_MENU],
                     RAM_PAGE_SIZE) > 0)
@@ -2320,7 +2378,13 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     divMmcState.bankRom01 = false;
     divMmcState.bankRom01Locked = false;
     spectrumAyReg = 0x00;
+    stateStartLoad = false;
 #ifdef HDMI_CDC_OUTPUT
+    uspeechEnabled = false;
+    uspeechPitch = 0;
+    uspeechCommands.clear();
+    uspeechTiming.reset(ARM_DWT_CYCCNT);
+    uspeechTimingRequest = 0;
     specDrumEnabled = false;
     specDrumData = 0x80;
     hdmiCdcUlaPlusRegister = 0;
@@ -2336,7 +2400,6 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
     hdmiCdcFrameHasDisplayWrites = false;
     hdmiCdcSettlingFrameCount = 0;
 #endif
-    stateStartLoad = false;
 
     // Reset the USB detection state
     mousePresent = false;
@@ -2543,6 +2606,12 @@ FLASHMEM __attribute__((noinline)) void handleStateReset()
         if (specDrumPresent)
         {
             specDrumEnabled = true;
+        }
+
+        // If MicroSpeech is present, then enable
+        if (uspeechPresent && ((romArrayPresent & BANK_USPEECH) != 0))
+        {
+            uspeechEnabled = true;
         }
 #endif
 
@@ -3342,6 +3411,11 @@ inline void updateRomPtr(bool pageNow)
                 // Special handling for 2KB ROM
                 romPtr = lprintRom;
                 break;
+#ifdef HDMI_CDC_OUTPUT
+            case ROM_USPEECH :
+                romPtr = uspeechRom;
+                break;
+#endif
             case ROM_MODEM :
             case ROM_ZXC2 :
                 romPtr = divMmcExtRamArray[zxC2RomBank];
@@ -3408,7 +3482,8 @@ inline void updateRomIndex(bool pageNow)
     // a paging write takes the same lookup path for every ROM.
     static constexpr bank_select_t banks[] = {
         BANK_ROM0, BANK_ROM1, BANK_ROM2, BANK_ROM3, BANK_IF1, BANK_MF128,
-        BANK_DIVMMC, BANK_LPRINT, BANK_RAM, BANK_RAM, BANK_RAM, BANK_RAM, BANK_MENU };
+        BANK_DIVMMC, BANK_LPRINT, BANK_RAM, BANK_RAM, BANK_RAM, BANK_RAM,
+        BANK_USPEECH, BANK_MENU };
     static_assert(sizeof(banks) / sizeof(banks[0]) == ROM_MENU + 1, "Missing ROM bank");
     const unsigned highest = 31U - __builtin_clz(romPaged | 1U);
     const rom_select_t selected = (highest < ROM_MENU) ? (rom_select_t)highest : ROM_MENU;
@@ -3545,6 +3620,11 @@ inline void writeRomData(uint16_t address)
         case ROM_LPRINT :
             writeLprintRomData(address);
             break;
+#ifdef HDMI_CDC_OUTPUT
+        case ROM_USPEECH :
+            writeUspeechRomData(address);
+            break;
+#endif
         case ROM_ZXC2 :
         case ROM_MLD :
             writeZXC2RomData(address);
@@ -3557,6 +3637,89 @@ inline void writeRomData(uint16_t address)
             break;
     }
 }
+
+#ifdef HDMI_CDC_OUTPUT
+inline void writeUspeechRomData(uint16_t address)
+{
+    writeData(((address & 0xF000) == 0x1000) ?
+        (0xFE | (uspeechStatus & 1)) : uspeechRom[address & 0x7FF]);
+}
+
+FASTRUN void isrUspeechReadEvent(uint16_t address)
+{
+    if (!IS_ROM_PAGED(ROM_USPEECH))
+    {
+        // Supply the incoming interrupt opcode before bank bookkeeping.
+        if ((romPaged < (1UL << ROM_DIVMMC)) && divMmcState.enabled)
+        {
+            digitalWriteFast(IF1_DIS_PIN, 1);
+        }
+        digitalWriteFast(ROMCS_PIN, 1);
+        writeData(uspeechRom[address]);
+        romEnabled = true;
+        PAGE_IN_ROM(ROM_USPEECH);
+        updateRomIndex(true);
+    } else {
+        const uint32_t underlying = (romPaged & ~(1UL << ROM_USPEECH)) | 1U;
+        if (underlying < (1UL << ROM_IF1))
+        {
+            const unsigned systemRom = 31U - __builtin_clz(underlying);
+            // Both the native 48K ROM and Uspeech have PUSH AF at 0038h.
+            // Keep native ROMCS asserted until this driven byte is released.
+            const uint8_t data = (romArrayPresent & (1U << systemRom)) ?
+                romArray[systemRom * 2][address] : uspeechRom[address];
+            writeData(data);
+            PAGE_OUT_ROM(ROM_USPEECH);
+            updateRomIndex(false);
+        } else {
+            PAGE_OUT_ROM(ROM_USPEECH);
+            updateRomIndex(false);
+            writeRomData(address);
+        }
+    }
+}
+
+FASTRUN void isrUspeechWriteEvent(uint16_t address, uint8_t data)
+{
+    if (address == 0x0038)
+    {
+        romPaged ^= (1UL << ROM_USPEECH);
+        updateRomIndex(true);
+    } else if (IS_ROM_PAGED(ROM_USPEECH))
+    {
+        uint16_t command = 0;
+        uint32_t status = uspeechStatus;
+        if ((address & 0xF000) == 0x1000)
+        {
+            if ((status & 1) == 0)
+            {
+                status = (((status + 0x100) & 0xFF00) | 1);
+                command = USPEECH_ALLOPHONE_ADDRESS;
+            }
+        } else if ((address & 0xF000) == 0x3000)
+        {
+            command = USPEECH_PITCH_ADDRESS;
+            data = address & 1;
+        }
+        if (command != 0)
+        {
+            if (uspeechCommands.getFree() >= 3)
+            {
+                const uint8_t record[3] = {uint8_t(command), uint8_t(command >> 8), data};
+                uspeechCommands.writeFixedBlock(record);
+                if (command == USPEECH_PITCH_ADDRESS)
+                {
+                    uspeechPitch = data;
+                } else {
+                    // Publish the allophone before the request generation/busy word.
+                    uspeechAllophone = data & 63;
+                    uspeechStatus = status;
+                }
+            }
+        }
+    }
+}
+#endif
 
 inline __attribute__((always_inline, optimize("O3"))) void serviceBusStrobes(uint32_t gpioSix)
 {
@@ -3773,6 +3936,12 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
 
         // Perform MLD, or ZXC2 address based paging
         uint16_t address = decodeAddress(gpioSix);
+#ifdef HDMI_CDC_OUTPUT
+        if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU))
+        {
+            isrUspeechWriteEvent(address, data);
+        }
+#endif
         if (mldPresent && !IS_ROM_PAGED(ROM_MENU))
         {
             // Handle Dandanator command modes, when not programming
@@ -4092,6 +4261,13 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
     {
         // Perform I/O write access
         uint8_t port_ = decodeLowAddress(gpioSix);
+#ifdef HDMI_CDC_OUTPUT
+        if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) &&
+            !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
+        {
+            isrUspeechWriteEvent(decodeAddress(gpioSix), data);
+        }
+#endif
         if ((port_ & 0x01) == 0)
         {
             // Perform I/O 0bXXXXXXX0 (0xfffe) write access
@@ -4420,6 +4596,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
                                     menuRamPtr = divMmcRamPtr;
                                     break;
                                 case ROM_LPRINT :
+                                case ROM_USPEECH :
                                 case ROM_MENU:
                                     break;
                                 default :
@@ -4924,6 +5101,11 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 // Write ROM data to bus
                 writeLprintRomData(address);
                 break;
+#ifdef HDMI_CDC_OUTPUT
+            case ROM_USPEECH :
+                writeRomData(address);
+                break;
+#endif
             case ROM_ZXC2 :
                 // Write ROM data to bus
                 writeZXC2RomData(address);
@@ -4997,6 +5179,22 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
 
 inline void isrPortReadEvent(uint32_t gpioSix)
 {
+#ifdef HDMI_CDC_OUTPUT
+    if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) &&
+        !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
+    {
+        const uint16_t address = decodeAddress(gpioSix);
+        if (address == 0x0038)
+        {
+            romPaged ^= (1UL << ROM_USPEECH);
+            updateRomIndex(true);
+        } else if (IS_ROM_PAGED(ROM_USPEECH) && ((address & 0xF000) == 0x1000))
+        {
+            writeData(0xFE | (uspeechStatus & 1));
+            return;
+        }
+    }
+#endif
     // Perform I/O read access
     uint8_t port = decodeLowAddress(gpioSix);
     switch (port)
@@ -5253,6 +5451,16 @@ inline void isrRdEvent(uint32_t gpioSix)
             const uint16_t address = decodeAddress(gpioSix);
             // These reads cannot change cartridge banks or finish a snapshot.
             // NMI entry and the 0x3FC0-0x3FFF cartridge window use the full path.
+#ifdef HDMI_CDC_OUTPUT
+            if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) && (address == 0x0038))
+            {
+                isrUspeechReadEvent(address);
+            } else if ((romSelected == ROM_USPEECH) &&
+                !((address == 0x66) && ((gpioNine & M1_PIN_BITMASK) == 0)))
+            {
+                writeUspeechRomData(address);
+            } else
+#endif
             if (address >= 0x3fc0)
             {
                 isrCartridgeReadEvent(address, gpioNine);

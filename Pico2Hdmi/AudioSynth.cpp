@@ -3,6 +3,7 @@
 #include <pico.h>
 
 #include "EmulationState.h"
+#include "Sp0256.h"
 
 namespace zx {
 namespace {
@@ -61,6 +62,10 @@ constexpr int32_t kSpecDrumSampleScale = (kSpecDrumLevel * 65536) / 255;
 // external source by 12 dB so quieter instruments remain audible beside ULA
 // sync clicks. Apply gain after filtering to retain safe Q16 state headroom.
 constexpr int32_t kSpecDrumGain = 4;
+
+// Bring speech's low average level alongside the other sources. Keep the
+// 18 dB boost in the 32-bit mixer so combined peaks saturate only at output.
+constexpr int32_t kUspeechGain = 8;
 
 uint16_t tonePeriod(const uint8_t *registers, size_t channel) {
   uint16_t period =
@@ -326,6 +331,12 @@ StereoSample __not_in_flash_func(renderAudioSample)() {
   const int32_t specDrum = renderSpecDrum(machineState.specDrum);
   left += specDrum;
   right += specDrum;
+
+  if (uspeech.enabled()) {
+    const int32_t speech = uspeech.render() * kUspeechGain;
+    left += speech;
+    right += speech;
+  }
 
   return {clampSample(left), clampSample(right)};
 }

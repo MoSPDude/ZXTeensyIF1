@@ -107,6 +107,12 @@ inline __attribute__((optimize("O3"))) void hdmiCdcBegin()
     hdmiCdcConnected = true;
     menuRedraw = true;
     hdmiCdc.write(hdmiCdcOutputPacket, CDC_PACKET_SIZE);
+    uspeechStartHdmi();
+    if (!uspeechEnabled)
+    {
+        // The reset packet already disables speech on the Pico.
+        uspeechHdmiState = USPEECH_HDMI_IDLE;
+    }
 }
 
 __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
@@ -146,17 +152,8 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
 
     // A late snapshot preserves total pulse area but cannot reconstruct past
     // sample boundaries. Spread its average across the elapsed periods.
-    if (sampleCount > 1)
-    {
-        hdmiCdcAudioLateSamples += sampleCount - 1;
-    }
     if (sampleCount > CDC_AUDIO_BUFFER_SIZE)
     {
-        hdmiCdcAudioOverflows += sampleCount - CDC_AUDIO_BUFFER_SIZE;
-        if (sampleSpecDrum)
-        {
-            hdmiCdcSpecDrumOverflows += sampleCount - CDC_AUDIO_BUFFER_SIZE;
-        }
         sampleCount = CDC_AUDIO_BUFFER_SIZE;
     }
     if (hdmiCdcAudioCount + sampleCount > CDC_AUDIO_BUFFER_SIZE)
@@ -164,14 +161,12 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
         const uint32_t discard = hdmiCdcAudioCount + sampleCount - CDC_AUDIO_BUFFER_SIZE;
         hdmiCdcAudioRead = (hdmiCdcAudioRead + discard) & (CDC_AUDIO_BUFFER_SIZE - 1);
         hdmiCdcAudioCount -= discard;
-        hdmiCdcAudioOverflows += discard;
     }
     if (sampleSpecDrum && hdmiCdcSpecDrumCount + sampleCount > CDC_AUDIO_BUFFER_SIZE)
     {
         const uint32_t discard = hdmiCdcSpecDrumCount + sampleCount - CDC_AUDIO_BUFFER_SIZE;
         hdmiCdcSpecDrumRead = (hdmiCdcSpecDrumRead + discard) & (CDC_AUDIO_BUFFER_SIZE - 1);
         hdmiCdcSpecDrumCount -= discard;
-        hdmiCdcSpecDrumOverflows += discard;
     }
     while (sampleCount-- != 0)
     {
@@ -679,25 +674,81 @@ FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPack
     }
 }
 
+// Share command space between speech and captured video without allowing
+// either producer to write into the other's ISR-owned ring.
+FASTRUN void hdmiCdcPackCommandsPacket(size_t remainingBytes, size_t outputSize)
+{
+    const bool videoReady = (remainingBytes >= 3);
+    // Reserve video space during speech uploads and bursts of queued writes.
+    if ((uspeechHdmiState != USPEECH_HDMI_IDLE) || (uspeechCommands.getSize() >= 3))
+    {
+        outputSize = uspeechPackCommands(outputSize,
+            videoReady ? outputSize + 16 : CDC_PACKET_SIZE);
+    }
+    if (videoReady)
+    {
+        // Free the first record before encoding so GPIO capture can continue.
+        const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
+        const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
+        const volatile HdmiCdcCommand* command =
+            reinterpret_cast<const volatile HdmiCdcCommand*>(input);
+        const uint32_t captured = command->address | (uint32_t)command->data << 16;
+        input += 3;
+        if (input == (start + CDC_BUFFER_SIZE))
+        {
+            input = start;
+        }
+        hdmiCdcBuffer.setReadPointer(input);
+        remainingBytes -= 3;
+        // Frame markers still use the encoder to update their timing state.
+        if ((remainingBytes == 0) && ((captured & 0xFFFF) != CDC_FRAME_MARKER_ADDRESS))
+        {
+            __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &captured, sizeof(captured));
+            outputSize += sizeof(captured);
+        } else {
+            hdmiCdcPackVideoPacket(captured, remainingBytes, outputSize);
+            outputSize = CDC_PACKET_SIZE;
+        }
+    }
+    if ((outputSize + 4) <= CDC_PACKET_SIZE)
+    {
+        const uint32_t terminator = 0x0000FFFF;
+        __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &terminator, sizeof(terminator));
+    }
+}
+
 FASTRUN void hdmiCdcOnTick()
 {
-    // Experimentally send only complete 64-byte full-speed bulk packets. After
-    // encoding commands and incremental runs, append one packet terminator.
+    // Send only complete 64-byte full-speed bulk packets.
+    // After encoding commands and incremental runs, append one packet terminator.
     // The Pico ignores that header and every remaining filler byte.
     // Snapshot queued input and wait until USB has room for the entire packet.
-    size_t remainingBytes = hdmiCdcBuffer.getSize();
+    if (uspeechEnabled)
+    {
+        uspeechTimingOnTick();
+    }
+    const size_t remainingBytes = hdmiCdcBuffer.getSize();
     const bool videoReady = (remainingBytes >= 3);
+    const bool speechReady = (uspeechHdmiState != USPEECH_HDMI_IDLE) ||
+        (uspeechCommands.getSize() >= 3);
+    const bool commandsReady = videoReady || speechReady;
     const bool audioReady = (hdmiCdcAudioCount >= CDC_AUDIO_BLOCK_SAMPLES);
     const bool drumEnabled = specDrumEnabled;
     const bool drumChanged = (drumEnabled != hdmiCdcSpecDrumStreaming);
     const bool drumReady = drumEnabled && !drumChanged &&
         (hdmiCdcSpecDrumCount >= CDC_AUDIO_BLOCK_SAMPLES);
-    if ((videoReady || audioReady || drumReady || drumChanged) &&
+    if ((commandsReady || audioReady || drumReady || drumChanged) &&
         (hdmiCdc.availableForWrite() >= CDC_PACKET_SIZE))
     {
-        // subLoop can replenish audio during a send. Give queued video the
-        // next turn after audio so a continuous PCM backlog cannot starve it.
-        if (drumChanged)
+        // subLoop can replenish audio during a send. Give queued commands the
+        // next turn after audio so a continuous PCM backlog cannot starve them.
+        if ((uspeechHdmiState == USPEECH_HDMI_BEGIN) ||
+            (uspeechHdmiState == USPEECH_HDMI_DISABLE))
+        {
+            // Put resets first so the Pico can clear a full speech queue.
+            hdmiCdcPackCommandsPacket(remainingBytes, 0);
+            hdmiCdcLastPacketWasAudio = false;
+        } else if (drumChanged)
         {
             // Drop old samples across enable changes and explicitly mute the
             // Pico when sampling stops, even when no video is being sent.
@@ -709,10 +760,9 @@ FASTRUN void hdmiCdcOnTick()
             hdmiCdcOutputPacket[1] = CDC_SPECDRUM_ENABLE_ADDRESS >> 8;
             hdmiCdcOutputPacket[2] = drumEnabled ? 1 : 0;
             hdmiCdcOutputPacket[3] = 0;
-            const uint32_t terminator = 0x0000FFFF;
-            __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
-            hdmiCdcLastPacketWasAudio = true;
-        } else if ((audioReady || drumReady) && (!videoReady || !hdmiCdcLastPacketWasAudio))
+            hdmiCdcPackCommandsPacket(remainingBytes, 4);
+            hdmiCdcLastPacketWasAudio = !commandsReady;
+        } else if ((audioReady || drumReady) && (!commandsReady || !hdmiCdcLastPacketWasAudio))
         {
             // One header plus 60 PCM bytes, rather than one padded packet per
             // changed level. Sampling continues even while CDC is backpressured.
@@ -781,54 +831,11 @@ FASTRUN void hdmiCdcOnTick()
                 hdmiCdcOutputPacket[1] = repeatAddress >> 8;
                 hdmiCdcOutputPacket[2] = heldSample;
                 hdmiCdcOutputPacket[3] = CDC_AUDIO_BLOCK_SAMPLES;
-                if (videoReady)
-                {
-                    // Publish space for GPIO capture before packing video
-                    // after the audio header, using the same queued snapshot.
-                    const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
-                    const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
-                    const volatile HdmiCdcCommand* command =
-                        reinterpret_cast<const volatile HdmiCdcCommand*>(input);
-                    const uint32_t captured = command->address | (uint32_t)command->data << 16;
-                    input += 3;
-                    if (input == (start + CDC_BUFFER_SIZE))
-                    {
-                        input = start;
-                    }
-                    hdmiCdcBuffer.setReadPointer(input);
-                    hdmiCdcPackVideoPacket(captured, remainingBytes - 3, 4);
-                    hdmiCdcLastPacketWasAudio = false;
-                } else {
-                    const uint32_t terminator = 0x0000FFFF;
-                    __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
-                }
+                hdmiCdcPackCommandsPacket(remainingBytes, 4);
+                hdmiCdcLastPacketWasAudio = !commandsReady;
             }
         } else {
-            // Free the first record before entering the encoder so a full ring
-            // can accept GPIO-captured writes throughout packet construction.
-            const volatile uint8_t* const start = hdmiCdcBuffer.getBufferPointer();
-            const volatile uint8_t* input = hdmiCdcBuffer.getReadPointer();
-            const volatile HdmiCdcCommand* command =
-                reinterpret_cast<const volatile HdmiCdcCommand*>(input);
-            const uint32_t captured = command->address | (uint32_t)command->data << 16;
-            input += 3;
-            if (input == (start + CDC_BUFFER_SIZE))
-            {
-                input = start;
-            }
-            hdmiCdcBuffer.setReadPointer(input);
-            remainingBytes -= 3;
-            // Send an isolated command directly. Frame markers still go through
-            // the encoder so their timing state is updated before transmission.
-            if ((remainingBytes == 0) && ((captured & 0xFFFF) != CDC_FRAME_MARKER_ADDRESS))
-            {
-                __builtin_memcpy(hdmiCdcOutputPacket, &captured, sizeof(captured));
-                const uint32_t terminator = 0x0000FFFF;
-                __builtin_memcpy(hdmiCdcOutputPacket + 4, &terminator, sizeof(terminator));
-            } else {
-                hdmiCdcPackVideoPacket(captured, remainingBytes, 0);
-            }
-            // Hand the completed video packet to the byte-wise USB sender.
+            hdmiCdcPackCommandsPacket(remainingBytes, 0);
             hdmiCdcLastPacketWasAudio = false;
         }
         hdmiCdcWritePacket();

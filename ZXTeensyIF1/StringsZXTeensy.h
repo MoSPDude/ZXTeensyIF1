@@ -41,6 +41,7 @@ typedef enum {
     STRING_ENABLE_HDMI_TIMEX,
     STRING_HDMI_TAPE_FEEDBACK,
     STRING_ENABLE_SPEC_DRUM,
+    STRING_ENABLE_USPEECH,
 #endif
     STRING_UPDATE_RTC_WIFI_NTP,
     STRING_SET_NTP_TZ,
@@ -228,6 +229,7 @@ static const char* const PROGMEM MENU_STRINGS[] = {
     "Enable Timex port over HDMI",
     "Play Tape noise over HDMI",
     "Enable SpecDrum over HDMI",
+    "Enable MicroSpeech over HDMI",
 #endif
     "Update RTC from WiFi NTP",
     "   Set WiFi NTP timezone",

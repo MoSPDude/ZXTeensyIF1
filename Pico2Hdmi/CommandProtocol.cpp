@@ -1,4 +1,5 @@
 #include "CommandProtocol.h"
+#include "Sp0256.h"
 
 #include "EmulationState.h"
 #include "RasterEvents.h"
@@ -315,7 +316,9 @@ void CommandParser::dispatchWrite(uint16_t address, uint8_t data) {
     return;
   }
 
-  if (!applyCommand(address, data)) {
+  // Keep expanded video runs on the normal display path; only unhandled
+  // addresses need the speech ROM and control decoder.
+  if (!applyCommand(address, data) && !uspeech.command(address, data)) {
     protocolCounters.unknownCommands =
         protocolCounters.unknownCommands + 1;
   }

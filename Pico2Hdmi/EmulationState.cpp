@@ -1,4 +1,5 @@
 #include "EmulationState.h"
+#include "Sp0256.h"
 
 #include <pico.h>
 #include <string.h>
@@ -141,6 +142,7 @@ bool resolveDisplayFileAddress(uint16_t address, size_t &screen,
 }
 
 void resetMachineState() {
+  uspeech.reset();
   memset(machineState.displayFile, 0, sizeof(machineState.displayFile));
   machineState.memoryControl = 0;
 

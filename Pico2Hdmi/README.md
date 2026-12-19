@@ -16,6 +16,8 @@ Credits to the following projects and sources,
 - [Adafruit DVI HSTX](https://github.com/adafruit/Adafruit-DVI-HSTX)
 - [Adafruit PiCowBell HSTX DVI Output guide](https://learn.adafruit.com/adafruit-picowbell-hstx-dvi-output)
 - [fruit-bat/pico-zxspectrum](https://github.com/fruit-bat/pico-zxspectrum)
+- [MAME SP0256](https://github.com/mamedev/mame/blob/master/src/devices/sound/sp0256.cpp)
+  by Joseph Zbiciak and Tim Lindner (BSD-3-Clause; see `LICENSE.SP0256`).
 
 ## Hardware
 
@@ -101,9 +103,13 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xA000`-`0xBAFF` | `0x1B00` | Screen 1/shadow second Timex display file |
 | `0xBF3B` | 1 | ULAplus register select |
 | `0xBFFD` | 1 | AY data for the selected register |
+| `0xD000`-`0xD7FF` | 2048 | Sequential SP0256-AL2 ROM upload |
+| `0xF000` | 1 | Queue an allophone (data bits 0-5) |
 | `0xFC00`-`0xFCFF` | 1 | Raster timestamp metadata; address low byte is timestamp bits 7-0 and data is bits 15-8 |
 | `0xFD00`-`0xFD7F` | 1 | Timed border change; address bits 6-0 give horizontal phase 0-127, data bits 2-0 give colour |
 | `0xFF3B` | 1 | ULAplus data |
+| `0xFFF0` | 1 | Currah control: 0 disable/reset, 1 begin ROM upload, 2 enable complete ROM |
+| `0xFFF1` | 1 | Currah pitch latch (0 low, 1 high) |
 | `0xFFF6` | 1-255 | Held beeper PCM; data is the sample value, fourth byte is its duration in samples |
 | `0xFFF7` | 1-255 | Held SpecDrum PCM; data is the DAC value, fourth byte is its duration in samples |
 | `0xFFF8` | 1 | SpecDrum stream enable (`1`) or disable (`0`); flags must be zero |
@@ -117,6 +123,54 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xFFFF`, data `0xFF` | 1 | Reset notification |
 
 ### Status/extension flags
+
+USB commands travel only from the Teensy to the Pico. The Teensy models the
+SP0256 busy latch from a 128-byte table of native sample counts decoded from the
+AL2 ROM. An idle write holds busy for approximately 32 us; a second allophone
+waits until the current sound finishes. Foreground code advances the clock and
+publishes readiness atomically, leaving GPIO capture running. Timing follows
+the low/high pitch clocks and approximates oscillator settling.
+
+The Teensy HDMI scheduler packs speech alongside video and held PCM, sharing
+the existing packet writer. ROM upload advances without blocking other work;
+local ROM banking stays available and the busy latch holds off allophones until
+upload, enable and pitch commands have been queued in order. Full PCM packets
+alternate with queued commands so audio cannot starve speech or video.
+
+The Pico retains up to 64 allophones, reserving sixteen free slots before
+parsing a USB packet. If speech backs up, it leaves packets staged and USB
+backpressure bounds input while synthesis continues draining speech. Reset
+packets can always clear the queue. Save/load keeps the configuration, ROM
+banking and pitch latches and resets speech playback. There is no speech-state
+upload, snapshot request or USB return packet.
+
+Normal video and audio commands are decoded before trying the speech handler,
+so compressed screen runs do not pay a speech-decoder cost for each expanded
+write. Disabled speech skips the Pico mixer call and the Teensy's foreground
+timing service. Enabled idle speech keeps oscillator phase, pitch settling and
+the filter tail, but skips the halted sequencer and interpolation of zero
+samples. Neither disabled nor idle speech produces ongoing speech USB traffic.
+
+The Teensy maps the 2 KB Currah system ROM separately from its larger ROM banks.
+Any memory or IN/OUT access to exact address `0038h` toggles it. With it paged in,
+`1xxxh` reads status or writes an allophone; writes to even/odd `3xxxh` select
+low/high intonation. Other ROM reads mirror the 2 KB image. Menu and cartridge
+ROMs retain priority. The Pico runs the SP0256 sequencer and 12-pole LPC filter,
+resamples its oscillator/312 output to HDMI's 44.1 kHz, and mixes speech into both
+channels with eightfold gain (18 dB) to balance its low average level against the
+other sources. Gain is applied in the 32-bit mixer before final signed 16-bit
+saturation. Intonation slews between approximately 3.05 and 3.2635 MHz. This models
+the oscillator's frequency change; exact analogue settling and GPIO latency
+still require hardware comparison.
+
+The ROMs are supplied on the Teensy SD card, with neither image compiled into
+the Pico firmware. Original MSB-first `al2.bin` and the byte-reversed MAME form
+are accepted. Incomplete uploads stay disabled. To run the ARM regressions after
+a clean Teensy build:
+
+```powershell
+python tools/test_uspeech.py --al2 path/to/al2.bin
+```
 
 Except for held PCM commands `FFF6`/`FFF7`, the status/extension bits are:
 

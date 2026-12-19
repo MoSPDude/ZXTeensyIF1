@@ -135,6 +135,7 @@ typedef enum {
     SETTING_ACTION_TOGGLE_HDMI_TIMEX,
     SETTING_ACTION_TOGGLE_HDMI_TAPE_FEEDBACK,
     SETTING_ACTION_TOGGLE_SPEC_DRUM,
+    SETTING_ACTION_TOGGLE_USPEECH,
 #endif
     SETTING_ACTION_UNLOCK_DRIVES,
     SETTING_ACTION_OPEN_FILE_MANAGER,
@@ -1050,6 +1051,11 @@ char* menuGenerateInGameSettings(char* ptr)
             ptr, MENU_STRINGS[STRING_HDMI_TAPE_FEEDBACK], hdmiTapeFeedback);
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_SPEC_DRUM,
             ptr, MENU_STRINGS[STRING_ENABLE_SPEC_DRUM], specDrumEnabled);
+        if ((romArrayPresent & BANK_USPEECH) != 0)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_USPEECH,
+                ptr, MENU_STRINGS[STRING_ENABLE_USPEECH], uspeechEnabled);
+        }
     }
 #endif
     if (interface1Present && divMmcState.present)
@@ -2253,6 +2259,11 @@ char* menuGenerateSettings(char* ptr)
             ptr, MENU_STRINGS[STRING_HDMI_TAPE_FEEDBACK], hdmiTapeFeedback);
         ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_SPEC_DRUM,
             ptr, MENU_STRINGS[STRING_ENABLE_SPEC_DRUM], specDrumPresent);
+        if ((romArrayPresent & BANK_USPEECH) != 0)
+        {
+            ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_USPEECH,
+                ptr, MENU_STRINGS[STRING_ENABLE_USPEECH], uspeechPresent);
+        }
     }
 #endif
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_TOGGLE_DIVMMC,
@@ -3028,6 +3039,21 @@ FLASHMEM __attribute__((noinline)) bool menuPerformSelection(uint8_t index)
                             }
                         } else {
                             specDrumPresent = !specDrumPresent;
+                        }
+                        menuConfigChanged = true;
+                    }
+                    break;
+                case SETTING_ACTION_TOGGLE_USPEECH :
+                    if (hdmiCdcConnected &&
+                        ((romArrayPresent & BANK_USPEECH) != 0))
+                    {
+                        if (menuIsInGameMenu())
+                        {
+                            uspeechEnabled = !uspeechEnabled;
+                            PAGE_OUT_ROM(ROM_USPEECH);
+                            uspeechStartHdmi();
+                        } else {
+                            uspeechPresent = !uspeechPresent;
                         }
                         menuConfigChanged = true;
                     }
@@ -4076,6 +4102,7 @@ FLASHMEM void menuClearConfiguration()
     hdmiCdcTimexEnabled = true;
     hdmiTapeFeedback = false;
     specDrumPresent = false;
+    uspeechPresent = false;
 #endif
     memset(&cfgData, 0, sizeof(cfgData));
     strcpy(cfgData.divMmcSdaPath, "/");
@@ -4283,6 +4310,13 @@ FLASHMEM __attribute__((noinline)) void menuLoadConfiguration(const char* cfgCfg
                         usbPresent = ((cfgPtr[13] == '1') ? true : false);
                         ++count;
                     }
+#ifdef HDMI_CDC_OUTPUT
+                    else if (strncmp("uspeechPresent = ", cfgPtr, 17) == 0)
+                    {
+                        uspeechPresent = (cfgPtr[17] == '1');
+                        ++count;
+                    }
+#endif
                     break;
                 case 'w' :
                     if (strncmp("wifiNtpPresent = ", cfgPtr, 17) == 0)
@@ -4397,6 +4431,7 @@ FLASHMEM __attribute__((noinline)) void menuSaveConfiguration()
             cfgFile.printf("hdmiCdcTimexEnabled = %0d\n", hdmiCdcTimexEnabled);
             cfgFile.printf("hdmiTapeFeedback = %0d\n", hdmiTapeFeedback);
             cfgFile.printf("specDrumPresent = %0d\n", specDrumPresent);
+            cfgFile.printf("uspeechPresent = %0d\n", uspeechPresent);
 #endif
             cfgFile.printf("cfgName = %s\n", cfgData.cfgName);
             cfgFile.printf("romName = %s\n", cfgData.romName);

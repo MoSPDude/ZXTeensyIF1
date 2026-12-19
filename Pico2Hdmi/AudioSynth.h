@@ -11,7 +11,7 @@ struct StereoSample {
   int16_t right;
 };
 
-// Produce one 44.1 kHz signed PCM frame from AY, beeper and SpecDrum. Advance
+// Produce one 44.1 kHz signed PCM frame from AY, beeper, SpecDrum and Uspeech. Advance
 // the generators and each sampled source. The caller owns serialization with
 // reset/register writes; in the firmware both run cooperatively on core 0.
 StereoSample renderAudioSample();

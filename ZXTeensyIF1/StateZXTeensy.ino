@@ -324,6 +324,11 @@ void stateCaptureDeviceData(void* data)
     state->dskEnabled = dskEnabled;
     state->printerEnabled = printerEnabled;
     state->lprintEnabled = lprintEnabled;
+#ifdef HDMI_CDC_OUTPUT
+    state->uspeechPresent = uspeechPresent;
+    state->uspeechEnabled = uspeechEnabled;
+    state->uspeechPitch = uspeechPitch;
+#endif
     state->uartEnabled = uartEnabled;
     state->elementRegistersEnabled = elementRegistersEnabled;
     state->modemEnabled = modemEnabled;
@@ -542,7 +547,7 @@ FLASHMEM __attribute__((noinline)) void stateFinishSave(bool success)
     {
         // Save the DivMMC RAM, ROM banking and peripheral state
         stateCaptureDeviceData(&stateRestoreDevice);
-        if (!(stateWriteFile(stateSaveActiveSlot, STATE_FILE_NAMES[STATE_FILE_DIVRAM],
+        if (!success || !(stateWriteFile(stateSaveActiveSlot, STATE_FILE_NAMES[STATE_FILE_DIVRAM],
                 divMmcRamArray, (RAM_PAGE_COUNT * RAM_PAGE_SIZE)) &&
             stateWriteFile(stateSaveActiveSlot, STATE_FILE_NAMES[STATE_FILE_DIVEXT],
                 divMmcExtRamArray, (EXT_RAM_PAGE_COUNT * RAM_PAGE_SIZE)) &&
@@ -608,6 +613,9 @@ FLASHMEM void stateApplyConfiguration()
     modemPresent = stateRestoreDevice.modemPresent;
     printerPresent = stateRestoreDevice.printerPresent;
     lprintPresent = stateRestoreDevice.lprintPresent;
+#ifdef HDMI_CDC_OUTPUT
+    uspeechPresent = stateRestoreDevice.uspeechPresent;
+#endif
     // NOTE: Preserve existing bootIntoMenu, menuEnableInGame and DivMMC reset configuration
     memcpy(&cfgData, &stateRestoreDevice.cfgData, sizeof(cfgData));
     cfgData.romName[MAX_PATH - 1] = 0;
@@ -629,6 +637,15 @@ FLASHMEM __attribute__((noinline, optimize("O3"))) void stateApplyDeviceData()
     dskEnabled = stateRestoreDevice.dskEnabled;
     printerEnabled = stateRestoreDevice.printerEnabled;
     lprintEnabled = stateRestoreDevice.lprintEnabled;
+#ifdef HDMI_CDC_OUTPUT
+    uspeechEnabled = stateRestoreDevice.uspeechEnabled &&
+        ((romArrayPresent & BANK_USPEECH) != 0);
+    uspeechPitch = stateRestoreDevice.uspeechPitch;
+    if (hdmiCdcConnected)
+    {
+        uspeechStartHdmi();
+    }
+#endif
     uartEnabled = stateRestoreDevice.uartEnabled;
     elementRegistersEnabled = stateRestoreDevice.elementRegistersEnabled;
     modemEnabled = stateRestoreDevice.modemEnabled;
@@ -722,14 +739,35 @@ FLASHMEM __attribute__((noinline, optimize("O3"))) void stateApplyDeviceData()
 FLASHMEM bool stateReadDeviceData(uint8_t slot)
 {
     // Validate the header of the saved device-state image
-    if (stateReadFile(slot, STATE_FILE_NAMES[STATE_FILE_DEVICE],
-        &stateRestoreDevice, sizeof(stateRestoreDevice)))
+    // NOTE: Version-3 records from before uSpeech support contain no appended latches.
+    char path[MAX_PATH];
+    stateBuildSlotPath(path, slot, STATE_FILE_NAMES[STATE_FILE_DEVICE]);
+    File file = SD.open(path, FILE_READ);
+    bool success = false;
+    if (file)
     {
-        return (memcmp(stateRestoreDevice.magic, "ZXST", 4) == 0) &&
-            (stateRestoreDevice.version == STATE_DEVICE_VERSION) &&
-            (stateRestoreDevice.size == sizeof(stateRestoreDevice));
+        const size_t size = file.size();
+        if ((size == sizeof(stateRestoreDevice)) ||
+            (size == offsetof(state_device_data_t, uspeechPresent)))
+        {
+            memset(&stateRestoreDevice, 0, sizeof(stateRestoreDevice));
+            const size_t readSize = (size < sizeof(stateRestoreDevice)) ? size : sizeof(stateRestoreDevice);
+            success = (file.read((uint8_t*)&stateRestoreDevice, readSize) == readSize) &&
+                (memcmp(stateRestoreDevice.magic, "ZXST", 4) == 0) &&
+                (stateRestoreDevice.version == STATE_DEVICE_VERSION) &&
+                (stateRestoreDevice.size == size);
+#ifndef HDMI_CDC_OUTPUT
+            // Restore the underlying ROM when MicroSpeech is unavailable.
+            stateRestoreDevice.romPaged &= ~(1UL << ROM_USPEECH);
+            stateRestoreDevice.romArrayPresent &= ~BANK_USPEECH;
+            stateRestoreDevice.uspeechPresent = 0;
+            stateRestoreDevice.uspeechEnabled = 0;
+            stateRestoreDevice.uspeechPitch = 0;
+#endif
+        }
+        file.close();
     }
-    return false;
+    return success;
 }
 
 void stateLoaderFinished(bool onPageOut)

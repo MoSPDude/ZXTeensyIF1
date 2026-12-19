@@ -2,7 +2,7 @@
 #ifndef DEFINES_ZX_TEENSY_H
 #define DEFINES_ZX_TEENSY_H
 
-#define ZXTEENSY_VERSION "20261219"
+#define ZXTEENSY_VERSION "20261220"
 
 #define ENABLE_BUILTIN_ROM_IF1
 #define ENABLE_BUILTIN_ROM_MF128
@@ -23,6 +23,8 @@
 #define MF128_ROM_PATH ((const char*)F("/ZXTEENSY/mf128.rom"))
 #define GENIE128_ROM_PATH ((const char*)F("/ZXTEENSY/genie128.rom"))
 #define LPRINT_ROM_PATH ((const char*)F("/ZXTEENSY/lprint32.rom"))
+#define USPEECH_ROM_PATH ((const char*)F("/ZXTEENSY/CURRAH.ROM"))
+#define USPEECH_AL2_PATH ((const char*)F("/ZXTEENSY/al2.bin"))
 #define MODEM_ROM_PATH ((const char*)F("/ZXTEENSY/vtx.rom"))
 #define IF1_ROM_PATH ((const char*)F("/ZXTEENSY/if1.rom"))
 #define MENU_ROM_PATH ((const char*)F("/ZXTEENSY/menu.rom"))
