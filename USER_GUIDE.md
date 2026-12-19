@@ -650,6 +650,19 @@ With printer output enabled, **Create new Document** closes the current output
 file so that subsequent output starts a new document. Printer files are named
 `printer-YYYYMMDD-HHMMSS.txt`, with a numeric suffix if needed.
 
+These files contain raw printer bytes, including any graphics commands. Convert
+Epson FX-80-compatible output to PDF with:
+
+```powershell
+python tools/fx80_to_pdf.py printer-YYYYMMDD-HHMMSS.txt output.pdf
+```
+
+For LPRINT III Epson graphics selected with `LPRINT CHR$ 0;CHR$ 3`, add
+`--auto-line-feed` if the captured `COPY` output uses carriage returns without
+line feeds. This emulates the printer's auto-feed switch so successive graphics
+bands print below one another. Use it only for CR-only captures; input that
+already contains CR+LF will be double-spaced.
+
 Choose **Back** to return to the In-Game Menu, then **Back** again to resume.
 
 ## Saving and loading states

@@ -540,6 +540,22 @@ To navigate, either press numbers to select items, or enter pages in the form of
  * SYMBOL SHIFT is the "*" key
  * ENTER is the "#" key
 
+## ZX LPRINT III support
+
+The ```tools/fx80_to_pdf.py``` script can convert the raw Epson FX-80 compatible printer output
+into a PDF.
+
+For Tasword 2,
+* Set the interface control codes to 0,0,0,57855
+* Press Symbol Shift + A, then "b" to enter BASIC
+* Edit line 15, and add to the front,
+```
+LPRINT '; CHR$ 0; CHR$ 3; CHR$ 5;:
+```
+* RUN to re-enter Tasword 2
+* Press Symbol Shift + A, then "t" to save the changes
+    * If using the Microdrive version, then insert a blank cartridge into drive 1
+
 ## WebDAV class 1 support
 
 The HTTP server accepts five connections. Requests are processed one at a time because the

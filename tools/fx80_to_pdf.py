@@ -3,6 +3,7 @@
 
 The ZXTeensyIF1 firmware captures printer output as raw bytes in printer.txt.
 This tool intentionally treats that file as binary input despite the suffix.
+Use --auto-line-feed for CR-only output that expects the printer to feed paper.
 """
 
 from __future__ import annotations
@@ -329,6 +330,7 @@ class Fx80Renderer:
         page_size: str = "a4",
         log_commands: bool = False,
         log: Callable[[str], None] | None = None,
+        auto_line_feed: bool = False,
     ) -> None:
         if page_size not in PAGE_SIZES:
             raise ValueError(f"unknown page size: {page_size}")
@@ -337,6 +339,8 @@ class Fx80Renderer:
         self.page = self.doc.add_page()
         self.log_commands = log_commands
         self.log = log if log is not None else lambda message: print(message, file=sys.stderr)
+        # Model the printer's auto-feed switch independently of software resets.
+        self.auto_line_feed = auto_line_feed
         self.cursor_x = 0.0
         self.cursor_y = 0.0
         self.page_length = self.page_height - DEFAULT_TOP_EDGE - DEFAULT_BOTTOM_EDGE
@@ -394,6 +398,8 @@ class Fx80Renderer:
             return
         if byte == 0x0D:
             self.carriage_return()
+            if self.auto_line_feed:
+                self.line_feed()
             return
         if byte == 0x0E:
             self.state.one_line_double_width = True
@@ -903,8 +909,14 @@ def render_to_pdf_bytes(
     page_size: str = "a4",
     log_commands: bool = False,
     log: Callable[[str], None] | None = None,
+    auto_line_feed: bool = False,
 ) -> bytes:
-    renderer = Fx80Renderer(page_size=page_size, log_commands=log_commands, log=log)
+    renderer = Fx80Renderer(
+        page_size=page_size,
+        log_commands=log_commands,
+        log=log,
+        auto_line_feed=auto_line_feed,
+    )
     renderer.render(data)
     return renderer.doc.to_bytes()
 
@@ -914,10 +926,16 @@ def convert_file(
     output_path: Path,
     page_size: str = "a4",
     log_commands: bool = False,
+    auto_line_feed: bool = False,
 ) -> None:
     data = input_path.read_bytes()
     output_path.write_bytes(
-        render_to_pdf_bytes(data, page_size=page_size, log_commands=log_commands)
+        render_to_pdf_bytes(
+            data,
+            page_size=page_size,
+            log_commands=log_commands,
+            auto_line_feed=auto_line_feed,
+        )
     )
 
 
@@ -934,6 +952,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="PDF page size, default: a4",
     )
     parser.add_argument(
+        "--auto-line-feed",
+        action="store_true",
+        help="add a line feed after each CR, like the printer's auto-feed switch; "
+        "use for CR-only LPRINT III COPY captures (CR+LF input will double-space)",
+    )
+    parser.add_argument(
         "--log-commands",
         action="store_true",
         help="log unsupported or approximate ESC/P command handling to stderr",
@@ -945,7 +969,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     try:
-        convert_file(args.input, args.output, args.page_size, args.log_commands)
+        convert_file(
+            args.input,
+            args.output,
+            page_size=args.page_size,
+            log_commands=args.log_commands,
+            auto_line_feed=args.auto_line_feed,
+        )
     except OSError as exc:
         parser.error(str(exc))
     return 0
