@@ -437,7 +437,7 @@ settings, DivMMC configuration, floppy drives and Interface 1.
 | **Enable Timex port over HDMI** | Enables Timex video mode control through port `0xFF` for the connected HDMI output. |
 | **Play Tape noise over HDMI** | Plays tape image loading noise through the connected HDMI output. Disabled by default. |
 | **Enable SpecDrum over HDMI** | Enables Cheetah SpecDrum sound through the connected HDMI output, including the port alias used by the EsxDOS version. |
-| **Enable uSpeech over HDMI** | Enables Currah MicroSpeech using `/ZXTEENSY/CURRAH.ROM` and `/ZXTEENSY/al2.bin` (2048 bytes each). Save and reset into 48K BASIC to initialize its BASIC speech interface. |
+| **Enable MicroSpeech over HDMI** | Enables Currah MicroSpeech sound through the connected HDMI output. Save and reset into 48K BASIC to initialize its BASIC speech interface. |
 | **Enable DivMMC** | Enables the DivMMC interface. Its nested options control 512KB RAM, the AllRAM extension and the DivMMC ROM. |
 | **Clear MAPRAM on reset** | Clears DivMMC MAPRAM mode on ordinary resets. It does not erase DivMMC RAM contents. |
 | **Clear AllRAM on reset** | Clears the AllRAM control register on ordinary resets. It does not erase DivMMC RAM contents. |

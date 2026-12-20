@@ -59,7 +59,7 @@ A Teensy 4.1 powered DivMMC and ZX Interface 1 clone for the ZX Spectrum 48K/128
 * Cheetah SpecDrum via HDMI output
     * Sends the 8 bit samples over to the Raspberry Pi Pico 2 for HDMI output
 * Currah MicroSpeech via HDMI output
-    * Pico 2 emulates the SP0256-AL2 speech processor using user-supplied ROM data
+    * The Pico 2 emulates the SP0256-AL2 speech processor
         * Requires SP0256-AL2 speech ROM "al2.bin" from http://spatula-city.org/~im14u2c/sp0256-al2/
 * RTC module from the Teensy
     * Accessed as a RTC-72421 on ports 0x7X3B
@@ -244,7 +244,7 @@ I started using it in July 2026, and since then it has helped,
         * (Additional saved state files for the save slot)
     * MENU.ROM
     * CURRAH.ROM (MD5SUM: 052f6af718337e35e76693723e1d73e3)
-    * al2.bin (Optional, 2048-byte SP0256-AL2 speech data)
+    * al2.bin (MD5SUM: 54db0ac274146f8c95f8fbd7bab62cdf)
     * MF128.ROM (Optional, MD5SUM: ca8c9d97c8aedd718d1081fad2e3af8d)
     * GENIE128.ROM (MD5SUM: b942f2e658d15da9747791a15a9a110d)
         * Genie 128K disassembler Multiface 128 RAM image
