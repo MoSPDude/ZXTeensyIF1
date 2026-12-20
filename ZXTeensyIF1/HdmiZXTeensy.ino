@@ -1,5 +1,104 @@
 #ifdef HDMI_CDC_OUTPUT
 
+static constexpr uint16_t CDC_OSD_ADDRESS = 0xFFF5;
+static constexpr size_t CDC_OSD_TEXT_LIMIT = 32;
+static constexpr uint32_t CDC_OSD_UPDATE_MS = 1000;
+static constexpr uint32_t CDC_OSD_PACKET_WAIT_MS = 100;
+static char hdmiCdcOsdText[CDC_OSD_TEXT_LIMIT + 1];
+static size_t hdmiCdcOsdLength = 0;
+static uint32_t hdmiCdcOsdLastPoll = 0;
+static uint32_t hdmiCdcOsdLastUpdate = 0;
+static uint32_t hdmiCdcOsdPendingSince = 0;
+static uint32_t hdmiCdcOsdLastSdSelect = 0;
+static bool hdmiCdcOsdActive = false;
+static bool hdmiCdcOsdPending = false;
+static bool hdmiCdcOsdShowing = false;
+static bool hdmiCdcOsdSdActive = false;
+
+static FASTRUN __attribute__((noinline, optimize("O3"))) void hdmiCdcUpdateOsd(uint32_t now)
+{
+    bool tape = false;
+    bool fdd = false;
+    bool mdr = false;
+    bool sd = false;
+    if (hdmiOsdEnabled)
+    {
+        tape = tzxEnabled && tzxPlayer.isTapePlaying();
+        fdd = dskEnabled && dskController.isMotorOn();
+        mdr = interface1Enabled && mdrCartridge.isMotorOn();
+        if (divMmcState.enabled)
+        {
+            // Keep brief DivMMC selections visible at the OSD refresh rate.
+            if (hdmiCdcOsdSdSelectPending || (divMmcDrive != DIVMMC_NONE))
+            {
+                hdmiCdcOsdLastSdSelect = now;
+                sd = true;
+            } else {
+                sd = hdmiCdcOsdSdActive &&
+                    now - hdmiCdcOsdLastSdSelect < CDC_OSD_UPDATE_MS;
+            }
+        }
+    }
+    hdmiCdcOsdSdSelectPending = false;
+    hdmiCdcOsdSdActive = sd;
+    const bool driveActive = fdd || mdr || sd;
+    const bool active = tape || driveActive;
+    if (active && (!hdmiCdcOsdActive || now - hdmiCdcOsdLastUpdate >= CDC_OSD_UPDATE_MS))
+    {
+        // Keep the latest media status while the audio/video packet is full.
+        size_t length = 0;
+        if (driveActive)
+        {
+            // Use the same icon codes as the Menu ROM.
+            hdmiCdcOsdText[length++] = ' ';
+            hdmiCdcOsdText[length++] = '[';
+            if (fdd)
+            {
+                hdmiCdcOsdText[length++] = '\x17';
+            }
+            if (mdr)
+            {
+                hdmiCdcOsdText[length++] = '\x14';
+            }
+            if (sd)
+            {
+                hdmiCdcOsdText[length++] = '\x15';
+            }
+            hdmiCdcOsdText[length++] = ']';
+        }
+        if (tape)
+        {
+            if (driveActive)
+            {
+                hdmiCdcOsdText[length++] = ' ';
+            }
+            size_t position;
+            const size_t tapeLength = tzxPlayer.getPosition(&position);
+            const unsigned progress = (tapeLength && (position < tapeLength)) ?
+                (10000.0 * position / tapeLength) : (tapeLength ? 10000 : 0);
+            length += snprintf(hdmiCdcOsdText + length, sizeof(hdmiCdcOsdText) - length,
+                "\x1E\x1F %u.%02u%% ",
+                (progress / 100), (progress % 100));
+        } else {
+            hdmiCdcOsdText[length++] = ' ';
+        }
+        hdmiCdcOsdLength = length;
+        if (!hdmiCdcOsdPending)
+        {
+            hdmiCdcOsdPendingSince = now;
+        }
+        hdmiCdcOsdPending = true;
+        hdmiCdcOsdLastUpdate = now;
+    } else if (!active && hdmiCdcOsdActive)
+    {
+        // Drop an unsent update, or clear the text the Pico is already showing.
+        hdmiCdcOsdLength = 0;
+        hdmiCdcOsdPendingSince = now;
+        hdmiCdcOsdPending = hdmiCdcOsdShowing;
+    }
+    hdmiCdcOsdActive = active;
+}
+
 struct HdmiCdcBeeperSnapshot
 {
     uint32_t cycle;
@@ -55,7 +154,7 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcWritePacket()
     }
 }
 
-inline __attribute__((optimize("O3"))) void hdmiCdcBegin()
+FLASHMEM __attribute__((noinline, optimize("O3"))) void hdmiCdcBegin()
 {
     hdmiCdcConnected = false;
     hdmiCdc.writeTimeOut(0);
@@ -77,6 +176,12 @@ inline __attribute__((optimize("O3"))) void hdmiCdcBegin()
     hdmiCdcSpecDrumStreaming = false;
     hdmiCdcLastAudioWasSpecDrum = false;
     hdmiCdcLastPacketWasAudio = false;
+    hdmiCdcOsdActive = false;
+    hdmiCdcOsdPending = false;
+    hdmiCdcOsdShowing = false;
+    hdmiCdcOsdSdSelectPending = false;
+    hdmiCdcOsdSdActive = false;
+    hdmiCdcOsdLastPoll = millis() - 1;
     hdmiCdcFrameSyncValid = false;
     hdmiCdcLastTimestamp = CDC_RASTER_TIMESTAMP_INVALID;
     hdmiCdcFrameHasDisplayWrites = false;
@@ -511,7 +616,7 @@ FASTRUN __attribute__((noinline, hot, optimize("O3"))) size_t hdmiCdcCountRepeat
 // Pack captured commands into one video packet, preserving their order.
 // NOTE: captured is the first command, already removed by hdmiCdcOnTick;
 // remainingBytes bounds the queued snapshot and excludes that command.
-FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPacket(
+FASTRUN __attribute__((noinline, hot, optimize("O3"))) size_t hdmiCdcPackVideoPacket(
     uint32_t captured, size_t remainingBytes, size_t outputSize)
 {
     // Captured commands are complete three-byte records, so each record
@@ -665,8 +770,30 @@ FASTRUN __attribute__((noinline, hot, optimize("O3"))) void hdmiCdcPackVideoPack
         hdmiCdcBuffer.setReadPointer(input);
         remainingBytes -= 3;
     }
-    // Append a stop header when it fits so the receiver ignores stale filler.
-    // NOTE: With fewer than four bytes left, no further header can be read.
+    return outputSize;
+}
+
+FASTRUN __attribute__((noinline)) size_t hdmiCdcAppendOsd(size_t outputSize)
+{
+    hdmiCdcOutputPacket[outputSize++] = CDC_OSD_ADDRESS & 0xFF;
+    hdmiCdcOutputPacket[outputSize++] = CDC_OSD_ADDRESS >> 8;
+    hdmiCdcOutputPacket[outputSize++] = hdmiCdcOsdLength;
+    hdmiCdcOutputPacket[outputSize++] = 0;
+    memcpy(hdmiCdcOutputPacket + outputSize, hdmiCdcOsdText, hdmiCdcOsdLength);
+    hdmiCdcOsdShowing = (hdmiCdcOsdLength != 0);
+    hdmiCdcOsdPending = false;
+    return outputSize + hdmiCdcOsdLength;
+}
+
+inline void hdmiCdcFinishCommandsPacket(size_t outputSize)
+{
+    // Give captured commands first use of the packet and put the OSD in any
+    // space still available before the terminator.
+    if (hdmiCdcOsdPending && outputSize + 4 + hdmiCdcOsdLength <= CDC_PACKET_SIZE)
+    {
+        outputSize = hdmiCdcAppendOsd(outputSize);
+    }
+    // With fewer than four bytes left, the receiver cannot read another header.
     if (outputSize + 4 <= CDC_PACKET_SIZE)
     {
         const uint32_t terminator = 0x0000FFFF;
@@ -706,15 +833,10 @@ FASTRUN void hdmiCdcPackCommandsPacket(size_t remainingBytes, size_t outputSize)
             __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &captured, sizeof(captured));
             outputSize += sizeof(captured);
         } else {
-            hdmiCdcPackVideoPacket(captured, remainingBytes, outputSize);
-            outputSize = CDC_PACKET_SIZE;
+            outputSize = hdmiCdcPackVideoPacket(captured, remainingBytes, outputSize);
         }
     }
-    if ((outputSize + 4) <= CDC_PACKET_SIZE)
-    {
-        const uint32_t terminator = 0x0000FFFF;
-        __builtin_memcpy(hdmiCdcOutputPacket + outputSize, &terminator, sizeof(terminator));
-    }
+    hdmiCdcFinishCommandsPacket(outputSize);
 }
 
 FASTRUN void hdmiCdcOnTick()
@@ -727,6 +849,17 @@ FASTRUN void hdmiCdcOnTick()
     {
         uspeechTimingOnTick();
     }
+    bool osdPacketDue = false;
+    if (hdmiOsdEnabled || hdmiCdcOsdActive || hdmiCdcOsdPending)
+    {
+        const uint32_t now = millis();
+        if (hdmiCdcOsdLastPoll != now)
+        {
+            hdmiCdcOsdLastPoll = now;
+            hdmiCdcUpdateOsd(now);
+        }
+        osdPacketDue = hdmiCdcOsdPending && now - hdmiCdcOsdPendingSince >= CDC_OSD_PACKET_WAIT_MS;
+    }
     const size_t remainingBytes = hdmiCdcBuffer.getSize();
     const bool videoReady = (remainingBytes >= 3);
     const bool speechReady = (uspeechHdmiState != USPEECH_HDMI_IDLE) ||
@@ -737,7 +870,7 @@ FASTRUN void hdmiCdcOnTick()
     const bool drumChanged = (drumEnabled != hdmiCdcSpecDrumStreaming);
     const bool drumReady = drumEnabled && !drumChanged &&
         (hdmiCdcSpecDrumCount >= CDC_AUDIO_BLOCK_SAMPLES);
-    if ((commandsReady || audioReady || drumReady || drumChanged) &&
+    if ((commandsReady || audioReady || drumReady || drumChanged || osdPacketDue) &&
         (hdmiCdc.availableForWrite() >= CDC_PACKET_SIZE))
     {
         // subLoop can replenish audio during a send. Give queued commands the
@@ -762,6 +895,10 @@ FASTRUN void hdmiCdcOnTick()
             hdmiCdcOutputPacket[3] = 0;
             hdmiCdcPackCommandsPacket(remainingBytes, 4);
             hdmiCdcLastPacketWasAudio = !commandsReady;
+        } else if (osdPacketDue)
+        {
+            // Bound update latency when sustained traffic leaves no padding.
+            hdmiCdcFinishCommandsPacket(0);
         } else if ((audioReady || drumReady) && (!commandsReady || !hdmiCdcLastPacketWasAudio))
         {
             // One header plus 60 PCM bytes, rather than one padded packet per

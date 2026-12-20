@@ -896,6 +896,8 @@ volatile uint8_t hdmiCdcUlaPlusPalette[64] = {};
 volatile uint8_t hdmiCdcTimexControl = 0;
 volatile bool hdmiCdcTimexControlValid = false;
 volatile bool hdmiCdcTimexEnabled = false;
+bool hdmiOsdEnabled = false;
+bool hdmiCdcOsdSdSelectPending = false;
 volatile bool hdmiCdcFrameSyncValid = false;
 volatile uint32_t hdmiCdcFrameStartCycle = 0;
 volatile uint32_t hdmiCdcPreviousFrameAckCycle = 0;
@@ -1274,6 +1276,12 @@ inline void sdSpiOnTick()
                     default :
                         break;
                 }
+#ifdef HDMI_CDC_OUTPUT
+                if (hdmiOsdEnabled && (divMmcDrive != DIVMMC_NONE))
+                {
+                    hdmiCdcOsdSdSelectPending = true;
+                }
+#endif
                 break;
             default :
                 switch (divMmcDrive)

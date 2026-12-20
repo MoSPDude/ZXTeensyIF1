@@ -40,6 +40,7 @@ typedef enum {
 #ifdef HDMI_CDC_OUTPUT
     STRING_ENABLE_HDMI_TIMEX,
     STRING_HDMI_TAPE_FEEDBACK,
+    STRING_ENABLE_HDMI_OSD,
     STRING_ENABLE_SPEC_DRUM,
     STRING_ENABLE_USPEECH,
 #endif
@@ -228,6 +229,7 @@ static const char* const PROGMEM MENU_STRINGS[] = {
 #ifdef HDMI_CDC_OUTPUT
     "Enable Timex port over HDMI",
     "Play Tape noise over HDMI",
+    "Enable HDMI OSD",
     "Enable SpecDrum over HDMI",
     "Enable MicroSpeech over HDMI",
 #endif

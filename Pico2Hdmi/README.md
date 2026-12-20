@@ -110,6 +110,7 @@ The address is not a direct ZX Spectrum bus address, but is translated into:
 | `0xFF3B` | 1 | ULAplus data |
 | `0xFFF0` | 1 | Currah control: 0 disable/reset, 1 begin ROM upload, 2 enable complete ROM |
 | `0xFFF1` | 1 | Currah pitch latch (0 low, 1 high) |
+| `0xFFF5` | 0-32 | HDMI OSD text; data is the following glyph byte count, flags must be zero |
 | `0xFFF6` | 1-255 | Held beeper PCM; data is the sample value, fourth byte is its duration in samples |
 | `0xFFF7` | 1-255 | Held SpecDrum PCM; data is the DAC value, fourth byte is its duration in samples |
 | `0xFFF8` | 1 | SpecDrum stream enable (`1`) or disable (`0`); flags must be zero |
@@ -212,6 +213,17 @@ After its commands and incremental runs, one `FF FF 00 00` header terminates
 the useful packet contents. The Pico discards that header and every remaining
 filler byte; when fewer than four bytes remain, it discards those bytes directly.
 Audio-bearing no-ops have a nonzero extension byte and do not terminate the packet.
+
+The OSD command `F5 FF nn 00` is followed by `nn` glyph bytes in the same
+packet. The Pico accepts printable ASCII and the Menu ROM icon codes `0x14`
+(Microdrive), `0x15` (microSD), `0x17` (floppy), and `0x1E` and `0x1F` (the
+two halves of the cassette). A zero length clears the OSD, as does a reset
+notification. The Teensy queues new text at activity start and once per second
+after that. It uses room left after audio and video commands or sends a
+dedicated packet if the update has been pending for 100 ms. The Pico prepares
+the Menu ROM glyph rows on core 0 and adopts each update at an HDMI frame
+boundary. At 720x576, the text starts 26 pixels from the left and has a
+24-pixel bottom margin, one quarter of the respective border widths.
 
 The Teensy sends unsigned 8-bit beeper PCM in blocks. Header `FA FF nn 00`
 is followed by `nn` raw sample bytes (1-60), with no escaping. Every byte value,

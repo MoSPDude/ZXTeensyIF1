@@ -453,6 +453,14 @@ shows SpecDrum enabled and tape noise off. To hear tape loading noise, enable
 **Play Tape noise over HDMI**, then save the configuration or change it in-game
 through **Modify Configuration**.
 
+Turn on **Enable HDMI OSD** in **Edit Configuration** or through **Modify
+Configuration** in-game. You can also set `hdmiOsdEnabled = 1` in the
+configuration file. The OSD shows a cassette icon and tape progress in the
+bottom-left HDMI border, with bracketed Menu ROM icons for active floppy and
+Microdrive motors and DivMMC SD access. It refreshes once per second while
+active and clears when playback and drive activity stop. Update both boards
+before enabling the setting.
+
 Resetting into the Main Menu clears MAPRAM and the AllRAM control register.
 Ordinary resets preserve them unless their respective **Clear ... on reset**
 options are enabled.

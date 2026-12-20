@@ -9,6 +9,7 @@
 #include "Sp0256.h"
 #include "CommandProtocol.h"
 #include "EmulationState.h"
+#include "HdmiOsd.h"
 #include "RasterEvents.h"
 #include "UlaVideo.h"
 
@@ -75,6 +76,7 @@ static void __not_in_flash_func(drawVideoScanline)(uint32_t vScanline,
   static bool frameHandoffPending = false;
   if (activeLine == 0) {
     frameHandoffPending = true;
+    zx::beginHdmiOsdFrame();
   }
   // Source and HDMI boundaries can repeatedly coincide. If core 0 holds the
   // buffer lock at line zero, retry on later line pairs in the top border.
@@ -91,6 +93,10 @@ static void __not_in_flash_func(drawVideoScanline)(uint32_t vScanline,
     for (size_t x = 0; x < zx::kVideoWidth; ++x) {
       output[x] = 0;
     }
+  }
+  if (logicalLine >= zx::kHdmiOsdTop &&
+      logicalLine < zx::kHdmiOsdTop + zx::kHdmiOsdHeight) {
+    zx::drawHdmiOsdLine(destination, logicalLine - zx::kHdmiOsdTop);
   }
   const uint32_t elapsed = time_us_32() - started;
   if (elapsed > hdmiTimingCounters.longestScanlineUs) {

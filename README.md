@@ -396,8 +396,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:213400, data:140896, headers:8196   free for files:7763972
-   RAM1: variables:318592, code:163176, padding:664   free for local variables:41856
+  FLASH: code:214640, data:140900, headers:9000   free for files:7761924
+   RAM1: variables:318624, code:163464, padding:376   free for local variables:41824
    RAM2: variables:497888  free for malloc/new:26400
 ```
 
@@ -422,39 +422,14 @@ Define `HDMI_CDC_ULA_128K` in the same header for a 128K ULA, or comment it out
 for a 48K ULA. The current build selects 128K timing (311 lines, 228 T-states per
 line); this setting describes the hardware ULA, including when running 48K BASIC.
 
-The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, and AY, generating
-video and sound over HDMI. Beeper sound is averaged into packets of 44.1 kHz unsigned
-8-bit beeper PCM, and sent to the Pico. When SpecDrum is enabled, its DAC levels
-are sent in separate PCM blocks. Held blocks for either source use a four-byte
-value-and-duration command, leaving the rest of the USB packet for video.
-The Pico reconstructs the SpecDrum output through its own analogue-stage
-approximation and mixes it with AY and beeper
-audio without halving the beeper level. Both firmware images must support the
-SpecDrum and held-sample packets; see the [protocol and filter notes](Pico2Hdmi/README.md).
+The RP2350 emulates the ULA, ULAplus, Timex hi-colour/hi-res modes, AY, SpecDrum
+and MicroSpeech, generating video and sound over HDMI. Beeper sound is averaged
+into packets of 44.1 kHz unsigned 8-bit beeper PCM, and sent to the Pico.
 
-For Currah MicroSpeech, put [CURRAH.ROM](https://speccy4ever.speccy.org/rom/CURRAH.ROM)
-and [al2.bin](http://spatula-city.org/~im14u2c/sp0256-al2/al2.bin) in `/ZXTEENSY/`.
-Both files must be exactly 2048 bytes. Enable **Enable uSpeech over HDMI** in the
-configuration menu (`uspeechPresent = 1` in the CFG file), save and reset into
-48K BASIC. The original Currah ROM expects the 48K Spectrum ROM; on a 128K
-machine use the existing **Disable 128K Paging** option with a 48K soft ROM.
-The Teensy uploads the AL2 data on reset and HDMI reconnection. Speech is mixed
-with AY, beeper and SpecDrum on the Pico. Both firmware images must be updated.
-The Teensy simulates the speech busy latch using a 64-entry duration table,
-including one pending allophone and pitch-dependent timing. The Pico buffers
-allophones to absorb USB timing differences; the link carries no return data.
-Save states retain the Currah enable/banking/pitch latches and restart speech
-playback on load. ROM banking is saved solely in `romPaged`. The state version
-is unchanged, and version-3 records from before uSpeech support remain readable.
-
-The firmware overrides the core's weak `yield()` to service HDMI during library
-waits, including USB storage and SDIO transfers. It retains the core's serial and
-EventResponder dispatch and keeps yielded HDMI service out of filesystem tasks
-and interrupt context.
-
-I have been using this, and a joypad, with a 4 port USB hub - if you find problems
-with it enumerating the USB bus, you may need a powered USB hub, or upgrade to a
-5V 2A regulator inside the ZX Spectrum - that solved my ZX Max 128 Issue 3 problems.
+I have been using this, and a joypad, with the Trust 23786 Halyx 4 port USB 2.0
+hub - if you find problems with it enumerating the USB bus, you may need a powered
+USB hub, or upgrade to a 5V 2A regulator inside the ZX Spectrum - that solved my
+ZX Max 128 Issue 3 problems.
 
 ### USBHost_t36 library patches
 

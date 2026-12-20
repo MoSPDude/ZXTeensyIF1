@@ -2,6 +2,7 @@
 #include "Sp0256.h"
 
 #include "EmulationState.h"
+#include "HdmiOsd.h"
 #include "RasterEvents.h"
 
 namespace zx {
@@ -34,6 +35,29 @@ void CommandParser::pushPacket(const uint8_t *data, size_t size) {
         protocolCounters.receivedBytes =
             protocolCounters.receivedBytes + size;
         break;
+      }
+
+      if (data[0] == (kHdmiOsdAddress & 0xff) &&
+          data[1] == (kHdmiOsdAddress >> 8)) {
+        const size_t length = data[2];
+        const uint8_t *text = data + kMessageSize;
+        bool valid = length <= kHdmiOsdTextLimit && length <= size - kMessageSize &&
+                     data[3] == 0;
+        for (size_t i = 0; valid && i < length; ++i) {
+          valid = isHdmiOsdGlyph(text[i]);
+        }
+        if (!valid) {
+          protocolCounters.framingErrors = protocolCounters.framingErrors + 1;
+          protocolCounters.receivedBytes = protocolCounters.receivedBytes + size;
+          break;
+        }
+        setHdmiOsdText(text, length);
+        protocolCounters.completedCommands = protocolCounters.completedCommands + 1;
+        const size_t consumed = kMessageSize + length;
+        protocolCounters.receivedBytes = protocolCounters.receivedBytes + consumed;
+        data += consumed;
+        size -= consumed;
+        continue;
       }
 
       if ((data[0] == 0xf6 || data[0] == 0xf7) && data[1] == 0xff &&
@@ -313,6 +337,7 @@ void CommandParser::dispatchWrite(uint16_t address, uint8_t data) {
     ulaPlusSelectedRegister_ = 0;
     resetMachineState();
     resetRasterEvents();
+    setHdmiOsdText(nullptr, 0);
     return;
   }
 
