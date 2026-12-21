@@ -4,7 +4,7 @@ The Menu ROM lets you choose a Spectrum ROM, load games and snapshots, mount dis
 images, configure peripherals, and save or restore a running session.
 
 The screenshots show example files, configurations and status values, with the
-clock set to 13 December 2026. Available options depend on your configuration,
+clock set to 21 December 2026. Available options depend on your configuration,
 the files on your SD card, and the peripherals connected to your ZXTeensyIF1.
 
 - [Opening and navigating the menu](#opening-and-navigating-the-menu)
@@ -426,8 +426,8 @@ tick. Additional options appear beneath a peripheral when it is enabled.
 
 ![Edit Configuration, first page](Images/settings-page-1.png)
 
-The first page in this example contains the boot options, HDMI video and audio
-settings, DivMMC configuration, floppy drives and Interface 1.
+The first page in this example contains the boot options, HDMI settings,
+DivMMC configuration and floppy drives.
 
 | Setting or group | Purpose |
 |------------------|---------|
@@ -436,8 +436,9 @@ settings, DivMMC configuration, floppy drives and Interface 1.
 | **Disable 128K Paging** | Starts in 48K mode with 128K paging disabled on a supported 128K machine. |
 | **Enable Timex port over HDMI** | Enables Timex video mode control through port `0xFF` for the connected HDMI output. |
 | **Play Tape noise over HDMI** | Plays tape image loading noise through the connected HDMI output. Disabled by default. |
+| **Enable HDMI OSD** | Shows tape progress and drive activity in the bottom-left HDMI border. Disabled by default. |
 | **Enable SpecDrum over HDMI** | Enables Cheetah SpecDrum sound through the connected HDMI output, including the port alias used by the EsxDOS version. |
-| **Enable MicroSpeech over HDMI** | Enables Currah MicroSpeech sound through the connected HDMI output. Save and reset into 48K BASIC to initialize its BASIC speech interface. |
+| **Enable MicroSpeech over HDMI** | Enables Currah MicroSpeech sound through the connected HDMI output. |
 | **Enable DivMMC** | Enables the DivMMC interface. Its nested options control 512KB RAM, the AllRAM extension and the DivMMC ROM. |
 | **Clear MAPRAM on reset** | Clears DivMMC MAPRAM mode on ordinary resets. It does not erase DivMMC RAM contents. |
 | **Clear AllRAM on reset** | Clears the AllRAM control register on ordinary resets. It does not erase DivMMC RAM contents. |
@@ -448,18 +449,18 @@ settings, DivMMC configuration, floppy drives and Interface 1.
 | **Enable Centronics printer** | Enables printer output to files on the SD card. |
 | **Enable ZX LPRINT III** | Enables the LPRINT III printer interface when its ROM is available. |
 
-The HDMI settings appear when an HDMI output device is connected. The example
-shows SpecDrum enabled and tape noise off. To hear tape loading noise, enable
-**Play Tape noise over HDMI**, then save the configuration or change it in-game
-through **Modify Configuration**.
+The HDMI settings appear when a Pico 2 HDMI output device is connected.
+**Enable MicroSpeech over HDMI** also requires `CURRAH.ROM` and `al2.bin` in
+the SD card's `ZXTEENSY` directory. Enable the setting and choose **Save and
+Reset** into 48K BASIC to initialise its BASIC speech interface, or load the
+supplied **Currah MicroSpeech** preset from **Load Configuration**.
 
-Turn on **Enable HDMI OSD** in **Edit Configuration** or through **Modify
-Configuration** in-game. You can also set `hdmiOsdEnabled = 1` in the
-configuration file. The OSD shows a cassette icon and tape progress in the
-bottom-left HDMI border, with bracketed Menu ROM icons for active floppy and
-Microdrive motors and DivMMC SD access. It refreshes once per second while
-active and clears when playback and drive activity stop. Update both boards
-before enabling the setting.
+With **Enable HDMI OSD** on, a cassette icon shows the percentage played.
+Bracketed icons indicate active floppy and Microdrive motors and DivMMC drive
+access. The display refreshes once per second while active and clears when
+playback and drive activity stop. The setting can also be enabled in-game or
+by setting `hdmiOsdEnabled = 1` in the configuration file. Update both boards
+before enabling it. See [Updating the firmware](#updating-the-firmware).
 
 Resetting into the Main Menu clears MAPRAM and the AllRAM control register.
 Ordinary resets preserve them unless their respective **Clear ... on reset**
@@ -472,7 +473,8 @@ use **Browse SD Card** from the main menu to assign images.
 
 ![Edit Configuration, second page](Images/settings-page-2.png)
 
-Further options cover peripheral ROMs, input, printing, WiFi and setup tools:
+Further options cover Interface 1, Multiface 128, input, printing, WiFi and
+setup tools.
 
 | Setting or group | Purpose |
 |------------------|---------|
@@ -484,6 +486,10 @@ Further options cover peripheral ROMs, input, printing, WiFi and setup tools:
 | **Update RTC from WiFi NTP** | Enables clock synchronisation over WiFi. |
 | **Load RTC Setup** | Starts the supplied clock setup utility. |
 | **Load WiFi Network Manager** | Starts the supplied WiFi configuration utility. |
+
+Xbox 360 wireless controllers use a USB wireless receiver. Switch Pro
+controllers connect over USB. See [USB gamepad support](README.md#usb-gamepad-support)
+for controller mappings and the extra fire buttons.
 
 The setup utilities appear when their snapshot files are present in `ZXTEENSY`.
 After making changes, choose **Back**, then **Save and Reset** to save and start
@@ -625,19 +631,16 @@ determines which one is visible to the Spectrum.
 **RAM:** shows the bank selected by the Spectrum's 128K paging register,
 normally the 16KB bank at `0xC000`. **LOCK** means 128K paging is locked.
 
-Additional lines appear for the peripherals in use:
+Brackets around the SD card, floppy or Microdrive icon indicate drive selection
+or motor activity. An unbracketed icon marks an idle drive.
 
 - **ZXC2/ZXC3 cartridge icon:** the cartridge type and selected 16KB bank.
   **LOCK** means cartridge banking is locked.
-- **SD card icon:** **[*]** means a DivMMC drive is selected; **[o]** means
-  neither drive is selected. The number is the selected 8KB RAM bank, or a
-  16KB AllRAM page when prefixed with **D**. **MAPRAM** reports that MAPRAM mode
-  is enabled.
-- **Floppy disk icon:** **[*]** means the motor is on; **[o]** means it is off.
-  The numbers beside **A:** and **B:** are the drives' current track (cylinders).
-- **Microdrive icon:** **[*]** means the motor is on; **[o]** means it is off.
-  **"m";1** identifies the selected drive (1 to 8). The next number is the current
-  sector position in the `.mdr` image.
+- **SD card icon** shows the selected DivMMC 8KB RAM bank, or a 16KB AllRAM
+  page when prefixed with **D**. **MAPRAM** reports that MAPRAM mode is enabled.
+- **Floppy disk icon** shows the current cylinder for drives **A:** and **B:**.
+- **Microdrive icon** shows the drive number, such as **"m";1**, followed by
+  the current sector in the `.mdr` image.
 - **degC:** the Teensy's temperature, followed by the RTC date and time when
   available.
 
@@ -649,10 +652,10 @@ returning to the Main Menu.
 ![In-game configuration options](Images/in-game-settings.png)
 
 Depending on the current configuration, this menu can switch between Interface 1
-and DivMMC, toggle printer output, change USB input settings, or change
-**Enable Timex port over HDMI**, **Play Tape noise over HDMI** and
-**Enable SpecDrum over HDMI** and **Enable uSpeech over HDMI**. Currah can be
-toggled when both ROM files were loaded at reset. The example shows tape noise enabled.
+and DivMMC, toggle printer output, and change USB input settings. With a Pico 2
+connected, you can also toggle **Enable Timex port over HDMI**, **Play Tape noise
+over HDMI**, **Enable HDMI OSD** and **Enable SpecDrum over HDMI**. **Enable
+MicroSpeech over HDMI** appears when both speech files were loaded at reset.
 **Exit and Disable 128K Paging** appears for supported 48K soft ROM
 configurations on a 128K machine.
 
@@ -809,6 +812,9 @@ running game.
 
 The apply option appears when at least one trainer is selected. POK value `256`
 asks for a value when applying the selected trainers.
+
+![Value entry for a POK trainer](Images/pok-input.png)
+
 Slot **15** is reserved for applying trainers and is not a user save slot.
 
 ## About ZXTeensyIF1
@@ -830,6 +836,11 @@ present, the first page also offers **Update Firmware and Reset**.
    appears only when the update file is present.
 
 The update takes about a minute. Keep the power on until it finishes and the
-Spectrum resets.
+Spectrum resets. Copy the matching `MENU.ROM` into the SD card's `ZXTEENSY`
+directory as part of the update.
+
+To update the Pico 2 HDMI firmware, hold **BOOTSEL** while connecting the Pico 2
+to a computer, then copy `PICOHDMI.uf2` to the `RP2350` drive. You can also
+update from the ZXTeensyIF1 SD card. See the [firmware instructions](README.md#firmware).
 
 [Return to the README](README.md#using-the-menu-rom)
