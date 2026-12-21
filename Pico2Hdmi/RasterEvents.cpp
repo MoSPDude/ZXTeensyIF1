@@ -10,7 +10,8 @@
 namespace zx {
 namespace {
 
-constexpr size_t kRasterBufferCount = 4;
+// Keep two playing fields, two ready fields and one frame under construction.
+constexpr size_t kRasterBufferCount = 2 * kRasterOutputFieldCount + 1;
 constexpr size_t kRasterEventsPerFrame = 6144;
 constexpr size_t kOutputLockAttempts = 64;
 constexpr uint32_t kRasterRecoveryQuietUs = 100000;
@@ -554,6 +555,15 @@ void beginRasterSourceFrame(uint8_t sequence) {
   }
 
   collectingBuffer = findFreeBuffer();
+  if (collectingBuffer == kNoBuffer) {
+    // Keep collecting when USB catches up in a burst. Reuse the oldest
+    // unplayed frame so both newer fields can reach the next HDMI boundary.
+    // The source image still includes every write made in the skipped frame.
+    collectingBuffer = findOldestReadyBuffer();
+    if (collectingBuffer != kNoBuffer) {
+      rasterEventCounters.droppedFrames = rasterEventCounters.droppedFrames + 1;
+    }
+  }
   if (collectingBuffer != kNoBuffer) {
     RasterFrameBuffer &collecting = frameBuffers[collectingBuffer];
     collecting.count = 0;

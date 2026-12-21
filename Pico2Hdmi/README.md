@@ -391,13 +391,15 @@ The Teensy publishes measured line length in one aligned 32-bit word,
 keeping the GPIO bus-capture interrupt enabled throughout timing updates.
 
 The Pico buffers up to 6144 video-control events plus 192 reconstructed display
-lines in each of four source-frame buffers. Two buffers retain the even and odd
-output fields while the remaining buffers collect and hand off incoming source
-frames. Each display line holds both Timex files' bitmap and attribute bytes
-from the screen selected at that source line. Screen writes update the source
-RAM image directly and consume no event slots, so full-screen redraws cannot
-exhaust the control-event buffer. The source RAM image persists between frames,
-including while a frame is dropped.
+lines in each of five source-frame buffers. Two buffers retain the even and odd
+output fields, two hold completed frames awaiting the next HDMI boundary, and
+one collects the next source frame. If a burst needs another buffer, the Pico
+reuses the oldest unplayed frame so collection continues and the two newer
+frames can reach the next HDMI boundary. Each display line holds both Timex
+files' bitmap and attribute bytes from the screen selected at that source line.
+Screen writes update the source RAM image directly and consume no event slots,
+so full-screen redraws cannot exhaust the control-event buffer. The source RAM
+image persists between frames, including while a frame is dropped.
 Repeated writes to the same video-state target at one timestamp are coalesced
 to their final value; border changes coalesce only at the same horizontal phase.
 State changes in the cropped lines before and after the
@@ -450,9 +452,9 @@ After initial synchronization or a frame containing video writes, the Teensy
 closes two following quiet frames to settle both output fields, then stops
 sending markers until another display change.
 
-If a backlog exhausts the Pico's frame buffers or a frame sequence is lost,
-core 0 requests local recovery. After USB input has drained and no video
-commands have arrived for 100 ms, it rebuilds two frames from its existing
+If a frame sequence is lost or the video-control event buffer overflows, core 0
+requests local recovery. After USB input has drained and no video commands have
+arrived for 100 ms, it rebuilds two frames from its existing
 screen RAM and source palette, mode, border and paging state. Each frame is
 copied outside the shared lock and published through the normal HDMI-boundary
 handoff. New video activity postpones recovery; reset cancels it. No screen

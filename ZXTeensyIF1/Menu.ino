@@ -645,7 +645,8 @@ char* menuInsertInGameStatus(char* ptr)
             {
                 fileSector = 0;
             }
-            snprintf(mdrLabel, (MENU_STR_LEN + 1), "%s \"m\";%u %u",
+            snprintf(mdrLabel, (MENU_STR_LEN + 1), "%s%s \"m\";%u %u",
+                (dskPresent ? " " : ""),
                 (mdrCartridge.isMotorOn() ? "[\x14]" : " \x14 "),
                 mdrDrive, fileSector);
         } else {
