@@ -396,8 +396,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:216160, data:140900, headers:8504   free for files:7760900
-   RAM1: variables:318624, code:163160, padding:680   free for local variables:41824
+  FLASH: code:216392, data:140900, headers:8272   free for files:7760900
+   RAM1: variables:318624, code:163352, padding:488   free for local variables:41824
    RAM2: variables:497888  free for malloc/new:26400
 ```
 

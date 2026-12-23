@@ -2784,9 +2784,10 @@ FASTRUN void loop()
             }
         }
 
-        // Trigger NMI to enter the menu, when requested
+        // Delay menu entry until MicroSpeech pages out.
+        // NOTE: Its interrupt handler fetches 0x0066 during normal execution.
         if (!isStateOperationActive() && menuTriggerNMI &&
-            (divMmcDrive == DIVMMC_NONE))
+            (divMmcDrive == DIVMMC_NONE) && !IS_ROM_PAGED(ROM_USPEECH))
         {
             menuTriggerNMI = false;
             if ((romArrayPresent & BANK_MENU) != 0)
@@ -2794,10 +2795,15 @@ FASTRUN void loop()
                 // Prepare the in-game menu
                 menuBeginInGame();
 
-                // Trigger NMI to page in the menu ROM
-                nmiRomTarget = ROM_MENU;
-                nmiPending = true;
-                digitalWriteFast(NMI_PIN, 1);
+                // Recheck paging after generating the menu.
+                if (!IS_ROM_PAGED(ROM_USPEECH))
+                {
+                    nmiRomTarget = ROM_MENU;
+                    nmiPending = true;
+                    digitalWriteFast(NMI_PIN, 1);
+                } else {
+                    menuTriggerNMI = true;
+                }
             }
         }
 
@@ -5461,12 +5467,13 @@ inline void isrRdEvent(uint32_t gpioSix)
             // These reads cannot change cartridge banks or finish a snapshot.
             // NMI entry and the 0x3FC0-0x3FFF cartridge window use the full path.
 #ifdef HDMI_CDC_OUTPUT
-            if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA) && (address == 0x0038))
+            if ((address == 0x0038) && uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA))
             {
                 isrUspeechReadEvent(address);
             } else if ((romSelected == ROM_USPEECH) &&
-                !((address == 0x66) && ((gpioNine & M1_PIN_BITMASK) == 0)))
+                !((address == 0x66) && ((gpioNine & M1_PIN_BITMASK) == 0) && nmiPending))
             {
+                // Keep the speech ROM's normal CALL at 0x0066 on the fast read path.
                 writeUspeechRomData(address);
             } else
 #endif
