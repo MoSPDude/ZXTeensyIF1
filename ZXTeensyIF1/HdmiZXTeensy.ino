@@ -233,16 +233,23 @@ __attribute__((noinline, optimize("O3"))) void hdmiCdcSampleAudio()
     hdmiCdcAudioWaitCycles = (TEENSY_CLK_FREQ - hdmiCdcAudioRemainder +
         CDC_AUDIO_SAMPLE_RATE - 1) / CDC_AUDIO_SAMPLE_RATE;
 
+    uint32_t micCycles;
     const uint32_t earCycles = snapshot.earHighCycles - hdmiCdcAudioEarHighCycles;
-    const uint32_t micCycles = snapshot.micHighCycles - hdmiCdcAudioMicHighCycles;
+    if (hdmiTapeFeedback && tzxEnabled && tzxPlayer.isTapePlaying())
+    {
+        // Monitor the tape on the MIC channel when playing
+        micCycles = tzxPlayer.getTapeByte() ? elapsed : 0;
+    } else {
+        micCycles = snapshot.micHighCycles - hdmiCdcAudioMicHighCycles;
+    }
     hdmiCdcAudioCycleCount = snapshot.cycle;
     hdmiCdcAudioEarHighCycles = snapshot.earHighCycles;
     hdmiCdcAudioMicHighCycles = snapshot.micHighCycles;
 
+
     // Match the Pico's 55:14 EAR/MIC resistor weighting. All normalization is
     // foreground-only; the ISR just accumulates unsigned cycle counts.
-    const uint64_t weightedCycles = (uint64_t)earCycles * 55 +
-        (uint64_t)micCycles * 14;
+    const uint64_t weightedCycles = ((uint64_t)earCycles * 55) + ((uint64_t)micCycles * 14);
     const uint64_t fullScale = (uint64_t)elapsed * 69;
     const uint8_t sample = (weightedCycles * 255 + fullScale / 2) / fullScale;
 

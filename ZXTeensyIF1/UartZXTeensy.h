@@ -110,23 +110,21 @@ class UartZXTeensy
 
         inline uint8_t getUartStatusByte() __attribute__((always_inline, hot, optimize("O3")))
         {
-            size_t count = uartReadBuffer.getSize();
-            uint8_t status = ((count != 0) ? 0x01 : 0x00);
-            if (hasWriteData())
-            {
-                status |= 0x02;
-            }
+            const size_t count = uartReadBuffer.getSize();
+            uint8_t status;
             if (count >= 2048)
             {
-                status |= 0x1C;
+                status = 0x1D;
             } else if (count >= 1024)
             {
-                status |= 0x18;
+                status = 0x19;
             } else if (count >= 256)
             {
-                status |= 0x08;
+                status = 0x09;
+            } else {
+                status = (count != 0) ? 0x01 : 0x00;
             }
-            return status;
+            return status | (hasWriteData() ? 0x02 : 0x00);
         }
 
         inline uint8_t getModemStatusByte() __attribute__((always_inline, hot, optimize("O3")))

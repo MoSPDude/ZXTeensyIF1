@@ -924,15 +924,16 @@ FASTRUN void isrPinButton() __attribute__((hot, optimize("O3")));
 inline void isrRdEvent(uint32_t gpioSix) __attribute__((always_inline, hot, optimize("O3")));
 FASTRUN void isrWrEvent(uint32_t gpioSix) __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrPendingRomCs() __attribute__((noinline, hot, optimize("O3")));
-FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine) __attribute__((noinline, hot, optimize("O3")));
-FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine, rom_select_t selected) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine, rom_select_t selected) __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrCartridgePageEvent(uint16_t address) __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrNmiReadEvent() __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrNmiPageEvent(rom_select_t target, bool dataDriven) __attribute__((noinline, hot, optimize("O3")));
 inline void isrPortReadEvent(uint32_t gpioSix) __attribute__((always_inline, hot, optimize("O3")));
-FASTRUN void isrDivMmcM1Event(uint16_t address) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void isrDivMmcPageOut() __attribute__((noinline, hot, optimize("O3")));
+inline void isrDivMmcM1Event(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 #ifdef HDMI_CDC_OUTPUT
-FASTRUN void isrUspeechReadEvent(uint16_t address) __attribute__((noinline, hot, optimize("O3")));
+FASTRUN void isrUspeechReadEvent(uint32_t pages) __attribute__((noinline, hot, optimize("O3")));
 FASTRUN void isrUspeechWriteEvent(uint16_t address, uint8_t data) __attribute__((noinline, hot, optimize("O3")));
 #endif
 
@@ -968,7 +969,7 @@ FASTRUN void hdmiCdcOnInterruptAcknowledge(const bool isAck, uint32_t cycle) __a
 // Optimised read ISR ROM functions
 inline void updateRomPtr(bool pageNow) __attribute__((always_inline, hot, optimize("O3")));
 inline void updateRomIndex(bool pageNow) __attribute__((always_inline, hot, optimize("O3")));
-inline void writeRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
+inline void writeRomData(uint16_t address, rom_select_t selected) __attribute__((always_inline, hot, optimize("O3")));
 inline void writePagedRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline void writeDivMmcRomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
 inline void writeZXC2RomData(uint16_t address) __attribute__((always_inline, hot, optimize("O3")));
@@ -3625,9 +3626,9 @@ inline void writeMenuRomData(uint16_t address)
     }
 }
 
-inline void writeRomData(uint16_t address)
+inline void writeRomData(uint16_t address, rom_select_t selected)
 {
-    switch (romSelected)
+    switch (selected)
     {
         case ROM_DIVMMC :
             writeDivMmcRomData(address);
@@ -3660,22 +3661,23 @@ inline void writeUspeechRomData(uint16_t address)
         (0xFE | (uspeechStatus & 1)) : uspeechRom[address & 0x7FF]);
 }
 
-FASTRUN void isrUspeechReadEvent(uint16_t address)
+FASTRUN void isrUspeechReadEvent(uint32_t pages)
 {
-    if (!IS_ROM_PAGED(ROM_USPEECH))
+    const uint16_t address = 0x0038;
+    if (!(pages & (1UL << ROM_USPEECH)))
     {
         // Supply the incoming interrupt opcode before bank bookkeeping.
-        if ((romPaged < (1UL << ROM_DIVMMC)) && divMmcState.enabled)
+        if ((pages < (1UL << ROM_DIVMMC)) && divMmcState.enabled)
         {
             digitalWriteFast(IF1_DIS_PIN, 1);
         }
         digitalWriteFast(ROMCS_PIN, 1);
         writeData(uspeechRom[address]);
         romEnabled = true;
-        PAGE_IN_ROM(ROM_USPEECH);
+        romPaged = pages | (1UL << ROM_USPEECH);
         updateRomIndex(true);
     } else {
-        const uint32_t underlying = (romPaged & ~(1UL << ROM_USPEECH)) | 1U;
+        const uint32_t underlying = (pages & ~(1UL << ROM_USPEECH)) | 1U;
         if (underlying < (1UL << ROM_IF1))
         {
             const unsigned systemRom = 31U - __builtin_clz(underlying);
@@ -3684,12 +3686,12 @@ FASTRUN void isrUspeechReadEvent(uint16_t address)
             const uint8_t data = (romArrayPresent & (1U << systemRom)) ?
                 romArray[systemRom * 2][address] : uspeechRom[address];
             writeData(data);
-            PAGE_OUT_ROM(ROM_USPEECH);
+            romPaged = pages & ~(1UL << ROM_USPEECH);
             updateRomIndex(false);
         } else {
-            PAGE_OUT_ROM(ROM_USPEECH);
+            romPaged = pages & ~(1UL << ROM_USPEECH);
             updateRomIndex(false);
-            writeRomData(address);
+            writeRomData(address, romSelected);
         }
     }
 }
@@ -4752,36 +4754,49 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
     }
 }
 
-FASTRUN void isrDivMmcM1Event(uint16_t address)
+inline __attribute__((always_inline, optimize("O3"))) bool canDivMmcAutomap()
+{
+    return divMmcState.romEnabled && (!divMmcState.allRamEnabled || !divMmcState.mapDisable);
+}
+
+inline __attribute__((always_inline, optimize("O3"))) void isrPageInDivMmc(bool pageNow)
+{
+    divMmcState.autoMap = true;
+    PAGE_IN_ROM(ROM_DIVMMC);
+    romSelected = ROM_DIVMMC;
+    romArraySelected = BANK_DIVMMC;
+    updateRomPtr(pageNow);
+}
+
+FASTRUN void isrDivMmcPageOut()
+{
+    divMmcState.autoMap = false;
+    if (!divMmcState.conMem && !divMmcState.allRamActive)
+    {
+        PAGE_OUT_ROM(ROM_DIVMMC);
+    }
+    // Disable the DivMMC, and enable the Interface 1
+    if (divMmcState.toggle && !divMmcState.allRamActive)
+    {
+        divMmcState.toggle = false;
+        divMmcState.enabled = false;
+        divMmcState.allRamActive = false;
+        divMmcState.romEnabled = false;
+        interface1Enabled = interface1Present;
+    }
+    updateRomIndex(false);
+}
+
+inline void isrDivMmcM1Event(uint16_t address)
 {
     // Detect M1 cycle for DivMMC paging
-    if (((address & 0xff00) == 0x3d00) && divMmcState.romEnabled &&
-        (!divMmcState.allRamEnabled ||
-            !divMmcState.mapDisable))
+    if (((address & 0xff00) == 0x3d00) && canDivMmcAutomap())
     {
         divMmcState.autoMap = true;
-    }
-
-    // Detect post-M1 cycle for DivMMC paging
-    // NOTE: Avoid paging out on MAPRAM to allow DivMMC
-    // loaded ROM images to behave correctly
-    if (((address & 0xfff8) == 0x1ff8) && !divMmcState.mapRam)
+    } else if (((address & 0xfff8) == 0x1ff8) && !divMmcState.mapRam)
     {
-        divMmcState.autoMap = false;
-        if (!divMmcState.conMem && !divMmcState.allRamActive)
-        {
-            PAGE_OUT_ROM(ROM_DIVMMC);
-        }
-        // Disable the DivMMC, and enable the Interface 1
-        if (divMmcState.toggle && !divMmcState.allRamActive)
-        {
-            divMmcState.toggle = false;
-            divMmcState.enabled = false;
-            divMmcState.allRamActive = false;
-            divMmcState.romEnabled = false;
-            interface1Enabled = interface1Present;
-        }
-        updateRomIndex(false);
+        // Keep MAPRAM loaded ROM images paged in.
+        isrDivMmcPageOut();
     }
 }
 
@@ -4802,11 +4817,11 @@ FASTRUN void isrCartridgePageEvent(uint16_t address)
     updateRomIndex(true);
 }
 
-FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
+FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine, rom_select_t selected)
 {
     // Perform ZXC2 address based paging
     const uint32_t pages = romPaged;
-    if (zxC2Present && !(zxC2Lock | nmiPending) &&
+    if (!(zxC2Lock | nmiPending) &&
         (pages < (1UL << (ROM_ZXC2 + 1))) &&
         (!zxC2ShadowRom || ((pages & (1UL << ROM_ZXC2)) != 0)))
     {
@@ -4841,11 +4856,11 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
             isrCartridgePageEvent(address);
             return;
         }
-        if (!pageIn && (romSelected < ROM_MODEM))
+        if (!pageIn && (selected < ROM_MODEM))
         {
             // Removing an unselected cartridge leaves this ROM/RAM byte and
             // its bus ownership unchanged. Commit bank/lock state afterward.
-            writeRomData(address);
+            writeRomData(address, selected);
             isrCartridgePageEvent(address);
             return;
         }
@@ -4868,10 +4883,10 @@ FASTRUN void isrCartridgeReadEvent(uint16_t address, uint32_t gpioNine)
             }
         }
         isrCartridgePageEvent(address);
-        writeRomData(address);
+        writeRomData(address, romSelected);
         return;
     }
-    isrRomReadEvent(address, gpioNine);
+    isrRomReadEvent(address, gpioNine, selected);
 }
 
 FASTRUN void isrNmiPageEvent(rom_select_t target, bool dataDriven)
@@ -4908,7 +4923,7 @@ FASTRUN void isrNmiPageEvent(rom_select_t target, bool dataDriven)
     }
     if (!dataDriven)
     {
-        writeRomData(0x66);
+        writeRomData(0x66, romSelected);
     }
     nmiPending = false;
     nmiRomTarget = ROM_ROM0;
@@ -4948,7 +4963,7 @@ FASTRUN void isrNmiReadEvent()
     }
 
     // Write ROM data to bus
-    writeRomData(0x66);
+    writeRomData(0x66, romSelected);
 
     // Send the NMI to the DivMMC, if not Multiface 128
     if (divMmcState.romEnabled && !divMmcState.conMem &&
@@ -4957,13 +4972,8 @@ FASTRUN void isrNmiReadEvent()
             !divMmcState.mapDisable) &&
         ((romArraySelected & (BANK_ROM0 | BANK_ROM1 | BANK_ROM3)) != 0))
     {
-        divMmcState.autoMap = true;
-
         // Directly page in the DivMMC from ROM 0/1/3
-        PAGE_IN_ROM(ROM_DIVMMC);
-        romSelected = ROM_DIVMMC;
-        romArraySelected = BANK_DIVMMC;
-        updateRomPtr(false);
+        isrPageInDivMmc(false);
     }
 
     // Release NMI on entry to interrupt handler
@@ -4972,15 +4982,15 @@ FASTRUN void isrNmiReadEvent()
     digitalWriteFast(NMI_PIN, 0);
 }
 
-FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
+FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine, rom_select_t selected)
 {
     // Detect M1 cycle for ROM paging
     if ((gpioNine & M1_PIN_BITMASK) != 0)
     {
         // Non-M1 cycle - write ROM data to bus
-        writeRomData(address);
+        writeRomData(address, selected);
     } else {
-        switch (romSelected)
+        switch (selected)
         {
             case ROM_ROM0 :
             case ROM_ROM1 :
@@ -5007,78 +5017,69 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 }
 
                 // Only the immediate DivMMC window can change this byte.
-                const bool immediate = ((address & 0xff00) == 0x3d00);
-                if (!immediate)
+                if ((address & 0xff00) == 0x3d00)
                 {
-                    writePagedRomData(address);
-                }
-                if (divMmcState.romEnabled &&
-                    (!divMmcState.allRamEnabled ||
-                        !divMmcState.mapDisable))
-                {
-                    // Detect M1 cycle for DivMMC paging
-                    if (immediate)
+                    if (canDivMmcAutomap())
                     {
-                        const bool driveFirst = ((romArrayPresent & BANK_DIVMMC) != 0) ||
-                            divMmcState.allRamActive;
-                        if (driveFirst)
+                        if (((romArrayPresent & BANK_DIVMMC) != 0) || divMmcState.allRamActive)
                         {
                             // System ROM and DivMMC use the same IF1 gate state.
                             digitalWriteFast(ROMCS_PIN, 1);
                             writeData(divMmcRamPtr[address & (RAM_PAGE_SIZE - 1)]);
                         }
-                        divMmcState.autoMap = true;
-
-                        // Directly page in the DivMMC from ROM 0/1/3
-                        PAGE_IN_ROM(ROM_DIVMMC);
-                        romSelected = ROM_DIVMMC;
-                        romArraySelected = BANK_DIVMMC;
-                        updateRomPtr(true);
-                    }
-
-                    // Detect post-M1 cycle for DivMMC paging
-                    if ((address == 0x00) || (address == 0x08) ||
-                        (address == 0x38) || (address == 0x4c6) ||
-                        (address == 0x562))
-                    {
-                        divMmcState.autoMap = true;
-
-                        // Directly page in the DivMMC from ROM 0/1/3
-                        PAGE_IN_ROM(ROM_DIVMMC);
-                        romSelected = ROM_DIVMMC;
-                        romArraySelected = BANK_DIVMMC;
-                        updateRomPtr(false);
-                    }
-                } else {
-                    if (immediate)
-                    {
+                        isrPageInDivMmc(true);
+                    } else {
                         writePagedRomData(address);
                     }
-
-                    // Detect post-M1 cycle for Interface 1 paging
-                    if ((interface1Enabled || zxC2ShadowRom) &&
-                        ((address == 0x08) || (address == 0x1708)))
-                    {
-                        if (zxC2ShadowRom)
-                        {
-                            // Directly page in the shadow ROM from ROM 0/1/3
-                            PAGE_IN_ROM(ROM_ZXC2);
-                            romSelected = ROM_ZXC2;
-                            romArraySelected = BANK_RAM;
-                        } else {
-                            // Directly page in the Interface 1 from ROM 0/1/3
-                            PAGE_IN_ROM(ROM_IF1);
-                            romSelected = ROM_IF1;
-                            romArraySelected = BANK_IF1;
-                        }
-                        updateRomPtr(false);
-                    }
+                    break;
                 }
 
-                // Detect LD-START to start tape
-                if ((address == 0x56c) && tzxEnabled)
+                writePagedRomData(address);
+                // Post-M1 actions use the byte from the current mapping.
+                switch (address)
                 {
-                    tzxPlayer.play();
+                    case 0x00 :
+                    case 0x38 :
+                    case 0x4c6 :
+                    case 0x562 :
+                        if (canDivMmcAutomap())
+                        {
+                            isrPageInDivMmc(false);
+                        }
+                        break;
+                    case 0x08 :
+                    case 0x1708 :
+                        // DivMMC takes priority over both Interface 1 mappings.
+                        if (canDivMmcAutomap())
+                        {
+                            if (address == 0x08)
+                            {
+                                isrPageInDivMmc(false);
+                            }
+                        } else if (interface1Enabled || zxC2ShadowRom)
+                        {
+                            if (zxC2ShadowRom)
+                            {
+                                // Directly page in the shadow ROM from ROM 0/1/3
+                                PAGE_IN_ROM(ROM_ZXC2);
+                                romSelected = ROM_ZXC2;
+                                romArraySelected = BANK_RAM;
+                            } else {
+                                // Directly page in the Interface 1 from ROM 0/1/3
+                                PAGE_IN_ROM(ROM_IF1);
+                                romSelected = ROM_IF1;
+                                romArraySelected = BANK_IF1;
+                            }
+                            updateRomPtr(false);
+                        }
+                        break;
+                    case 0x56c :
+                        // Detect LD-START to start tape
+                        if (tzxEnabled)
+                        {
+                            tzxPlayer.play();
+                        }
+                        break;
                 }
                 break;
             }
@@ -5098,8 +5099,8 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 writePagedRomData(address);
 
                 // Detect post-M1 cycle for Interface 1 paging
-                if (interface1Enabled &&
-                    ((address == 0x08) || (address == 0x1708)))
+                if (((address == 0x08) || (address == 0x1708)) &&
+                    interface1Enabled)
                 {
                     // M1 cycle for Interface 1 paging
                     // NOTE: ROM_MF128 is higher priority than ROM_IF1,
@@ -5118,7 +5119,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 break;
 #ifdef HDMI_CDC_OUTPUT
             case ROM_USPEECH :
-                writeRomData(address);
+                writeUspeechRomData(address);
                 break;
 #endif
             case ROM_ZXC2 :
@@ -5126,7 +5127,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
                 writeZXC2RomData(address);
 
                 // Detect post-M1 cycle for shadow ROM paging
-                if (zxC2ShadowRom && (address == 0x700))
+                if ((address == 0x700) && zxC2ShadowRom)
                 {
                     PAGE_OUT_ROM(ROM_ZXC2);
                     updateRomIndex(false);
@@ -5163,7 +5164,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
     }
 
     // Detect snapshot loader paging
-    if (IS_ROM_PAGED(ROM_SNA) && (address == 0x3FFF))
+    if ((address == 0x3FFF) && IS_ROM_PAGED(ROM_SNA))
     {
         if (snaLoaderBanks > 0)
         {
@@ -5195,15 +5196,12 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
 inline void isrPortReadEvent(uint32_t gpioSix)
 {
 #ifdef HDMI_CDC_OUTPUT
-    if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA) &&
-        !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
+    // MicroSpeech status takes precedence over other I/O in its address range.
+    if ((gpioSix & 0xf0000000) == 0x10000000)
     {
-        const uint16_t address = decodeAddress(gpioSix);
-        if (address == 0x0038)
-        {
-            romPaged ^= (1UL << ROM_USPEECH);
-            updateRomIndex(true);
-        } else if (IS_ROM_PAGED(ROM_USPEECH) && ((address & 0xF000) == 0x1000))
+        const uint32_t pages = romPaged;
+        if (((pages >> ROM_USPEECH) == 1U) && uspeechEnabled &&
+            !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
         {
             writeData(0xFE | (uspeechStatus & 1));
             return;
@@ -5220,21 +5218,36 @@ inline void isrPortReadEvent(uint32_t gpioSix)
                 writeData(joystickData);
             }
             break;
+#ifdef HDMI_CDC_OUTPUT
+        case 0x38 :
+            if ((decodeHighAddress(gpioSix) == 0) && uspeechEnabled &&
+                !IS_ROM_PRIORITY(ROM_SNA) && !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
+            {
+                romPaged ^= (1UL << ROM_USPEECH);
+                updateRomIndex(true);
+            }
+            break;
+#endif
         case 0x3b :
             {
                 uint8_t highPort = decodeHighAddress(gpioSix);
                 // UART ports cannot overlap the 0x7x3B registers or ULAplus.
                 // Read them before testing those independent devices.
-                if ((highPort == 0x13) || (highPort == 0x14))
+                if (highPort == 0x13)
                 {
                     if (uartEnabled)
                     {
-                        writeData((highPort == 0x13) ? espUart.getUartStatusByte() :
-                            espUart.readData(0x00));
+                        writeData(espUart.getUartStatusByte());
+                    }
+                } else if (highPort == 0x14)
+                {
+                    if (uartEnabled)
+                    {
+                        writeData(espUart.readData(0x00));
                     }
                 } else
 #ifdef HDMI_CDC_OUTPUT
-                if (hdmiCdcConnected && (highPort == 0xff))
+                if ((highPort == 0xff) && hdmiCdcConnected)
                 {
                     // ULAplus 0xFF3B data port
                     const uint8_t selected = hdmiCdcUlaPlusRegister;
@@ -5249,31 +5262,37 @@ inline void isrPortReadEvent(uint32_t gpioSix)
                     }
                 } else
 #endif
-                if (elementRegistersEnabled && ((highPort & 0xf0) == 0x70))
+                if ((highPort & 0xf0) == 0x70)
                 {
-                    uint8_t data = 0xff;
-                    switch (highPort)
+                    if (elementRegistersEnabled)
                     {
-                        case 0x79 :
-                            if (elementRegister == 0x30)
+                        uint8_t data = 0xff;
+                        switch (highPort)
+                        {
+                            case 0x79 :
                             {
-                                data = elementCpuSpeed;
-                            } else if (elementRegister == 0xff)
-                            {
-                                data = 0xe1;
+                                const uint8_t selected = elementRegister;
+                                if (selected == 0x30)
+                                {
+                                    data = elementCpuSpeed;
+                                } else if (selected == 0xff)
+                                {
+                                    data = 0xe1;
+                                }
+                                break;
                             }
-                            break;
-                        case 0x7d :
-                            if (generalZxiRegister == 0x30)
-                            {
-                                data = espUart.getBaudCode();
-                            }
-                            break;
+                            case 0x7d :
+                                if (generalZxiRegister == 0x30)
+                                {
+                                    data = espUart.getBaudCode();
+                                }
+                                break;
+                        }
+                        writeData(data);
+                    } else if (divMmcState.enabled)
+                    {
+                        writeData(rtcTeensy.read(highPort & 0x0f));
                     }
-                    writeData(data);
-                } else if (divMmcState.enabled && ((highPort & 0xf0) == 0x70))
-                {
-                    writeData(rtcTeensy.read(highPort & 0x0f));
                 }
             }
             break;
@@ -5314,40 +5333,38 @@ inline void isrPortReadEvent(uint32_t gpioSix)
             }
             break;
         case 0xdf :
-            if (mousePresent)
+            switch (decodeHighAddress(gpioSix))
             {
-                switch (decodeHighAddress(gpioSix))
-                {
-                    case 0xfa :
+                case 0xfa :
+                    if (mousePresent)
+                    {
                         writeData(mouseBtn);
-                        break;
-                    case 0xfb :
+                    }
+                    break;
+                case 0xfb :
+                    if (mousePresent)
+                    {
                         writeData(mouseX >> 1);
-                        break;
-                    case 0xff :
+                    }
+                    break;
+                case 0xff :
+                    if (mousePresent)
+                    {
                         writeData(mouseY >> 1);
-                        break;
-                }
+                    }
+                    break;
             }
             break;
         case 0xe7 :
             if (interface1Enabled)
             {
-                uint8_t data;
-                if (mdrCartridge.readData(data))
-                {
-                    writeData(data);
-                }
+                mdrCartridge.readData<writeData>();
             }
             break;
         case 0xef :
             if (interface1Enabled)
             {
-                uint8_t data;
-                if (mdrCartridge.getStatusByte(data))
-                {
-                    writeData(data);
-                }
+                mdrCartridge.readStatus<writeData>();
             }
             break;
         case 0xeb :
@@ -5412,31 +5429,6 @@ inline void isrPortReadEvent(uint32_t gpioSix)
             {
                 const uint8_t data = tzxPlayer.getTapeByte();
                 writeData((readData() & 0xBF) | data);
-#ifdef HDMI_CDC_OUTPUT
-                if (hdmiTapeFeedback)
-                {
-                    // Drive tape audio over HDMI as beeper sound
-                    const uint8_t previous = hdmiCdcUlaBeeper;
-                    const uint8_t levels = data >> 3;
-                    if (levels != previous)
-                    {
-                        // Accumulate H:L cycle time at the previous levels only on audio
-                        // edge - keep heavy code out of the time-critical GPIO ISR
-                        const uint32_t now = ARM_DWT_CYCCNT;
-                        const uint32_t elapsed = now - hdmiCdcBeeperLastCycle;
-                        if (previous & 0x10)
-                        {
-                            hdmiCdcBeeperEarHighCycles += elapsed;
-                        }
-                        if (previous & 0x08)
-                        {
-                            hdmiCdcBeeperMicHighCycles += elapsed;
-                        }
-                        hdmiCdcUlaBeeper = levels;
-                        hdmiCdcBeeperLastCycle = now;
-                    }
-                }
-#endif
             }
             break;
         case 0xff :
@@ -5464,13 +5456,21 @@ inline void isrRdEvent(uint32_t gpioSix)
         if ((gpioNine & ROMCS_IN_PIN_BITMASK) == 0)
         {
             const uint16_t address = decodeAddress(gpioSix);
-            // These reads cannot change cartridge banks or finish a snapshot.
-            // NMI entry and the 0x3FC0-0x3FFF cartridge window use the full path.
 #ifdef HDMI_CDC_OUTPUT
-            if ((address == 0x0038) && uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA))
+            if ((address == 0x0038) && uspeechEnabled)
             {
-                isrUspeechReadEvent(address);
-            } else if ((romSelected == ROM_USPEECH) &&
+                const uint32_t pages = romPaged;
+                if (pages < (1UL << ROM_SNA))
+                {
+                    isrUspeechReadEvent(pages);
+                    busActiveStrobe = RD_PIN_BITMASK;
+                    return;
+                }
+            }
+#endif
+            const rom_select_t selected = romSelected;
+#ifdef HDMI_CDC_OUTPUT
+            if ((selected == ROM_USPEECH) &&
                 !((address == 0x66) && ((gpioNine & M1_PIN_BITMASK) == 0) && nmiPending))
             {
                 // Keep the speech ROM's normal CALL at 0x0066 on the fast read path.
@@ -5479,11 +5479,17 @@ inline void isrRdEvent(uint32_t gpioSix)
 #endif
             if (address >= 0x3fc0)
             {
-                isrCartridgeReadEvent(address, gpioNine);
+                // The cartridge window includes the snapshot loader's last byte.
+                if (zxC2Present)
+                {
+                    isrCartridgeReadEvent(address, gpioNine, selected);
+                } else {
+                    isrRomReadEvent(address, gpioNine, selected);
+                }
             } else if ((address == 0x66) && ((gpioNine & M1_PIN_BITMASK) == 0))
             {
                 isrNmiReadEvent();
-            } else if (romSelected == ROM_DIVMMC)
+            } else if (selected == ROM_DIVMMC)
             {
                 writeDivMmcRomData(address);
                 if ((gpioNine & M1_PIN_BITMASK) == 0)
@@ -5491,7 +5497,7 @@ inline void isrRdEvent(uint32_t gpioSix)
                     isrDivMmcM1Event(address);
                 }
             } else {
-                isrRomReadEvent(address, gpioNine);
+                isrRomReadEvent(address, gpioNine, selected);
             }
             busActiveStrobe = RD_PIN_BITMASK;
         }

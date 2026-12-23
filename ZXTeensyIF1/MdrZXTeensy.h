@@ -149,69 +149,81 @@ class MdrZXTeensy
             return ready;
         }
 
-        // Return ownership and the byte from the same cartridge-state snapshot.
-        inline bool readData(uint8_t& data) __attribute__((always_inline, optimize("O3")))
+        // Claim the port from one cartridge-state snapshot and drive the byte
+        // before advancing the head.
+        template <void (*driveData)(uint8_t)>
+        inline __attribute__((always_inline, optimize("O3"))) void readData()
         {
-            data = 0xFF;
             const uint32_t state = cartridgeState;
-            const bool selected = ((state & driveSelected) != 0);
-            if (selected && !(state & CARTRIDGE_STOPPED))
+            if (state & driveSelected)
             {
-                if (isSectorReady() && ((controlByte & 0x0C) == 0x0C))
+                if (!(state & CARTRIDGE_STOPPED) && isSectorReady() &&
+                    ((controlByte & 0x0C) == 0x0C))
                 {
-                    size_t position = headPosition;
+                    const size_t position = headPosition;
                     if ((position < HEADER_SIZE) ||
                         ((position >= RECORD_POSITION) && (position < SECTOR_END)))
                     {
-                        size_t index = bufferIndex;
-                        lastData = buffer[index];
+                        const size_t index = bufferIndex;
+                        const uint8_t data = buffer[index];
+                        driveData(data);
+                        lastData = data;
                         bufferIndex = (index + 1) & (BUFFER_SIZE - 1);
                         headPosition = position + 1;
+                    } else {
+                        // Retain the ULA data latch for the ROM's format read test.
+                        driveData(lastData);
                     }
-                    // Retain the ULA data latch for the ROM's format read test.
-                    data = lastData;
+                } else {
+                    driveData(0xFF);
                 }
             }
-            return selected;
         }
 
-        inline bool getStatusByte(uint8_t& data) __attribute__((always_inline, optimize("O3")))
+        template <void (*driveData)(uint8_t)>
+        inline __attribute__((always_inline, optimize("O3"))) void readStatus()
         {
-            data = 0xFF;
             const uint32_t state = cartridgeState;
-            const bool selected = ((state & driveSelected) != 0);
-            if (selected && !(state & CARTRIDGE_STOPPED))
+            if (state & driveSelected)
             {
-                uint8_t status = 0xFF;
-                if ((controlByte & 0x08) != 0)
+                // The image trailer's write protection clears status bit zero.
+                const uint8_t mask = 0xFF ^ ((state & WRITE_PROTECTED) / WRITE_PROTECTED);
+                if (state & CARTRIDGE_STOPPED)
                 {
-                    status = 0xFB;
-                    if (isSectorReady())
+                    driveData(0xFF);
+                } else if (!(controlByte & 0x08))
+                {
+                    driveData(mask);
+                } else if (!isSectorReady())
+                {
+                    driveData(0xFB & mask);
+                } else {
+                    size_t position = headPosition;
+                    if ((position >= RECORD_POSITION) && (position < HEADER_GAP_POSITION))
                     {
-                        size_t position = headPosition;
-                        if ((position >= RECORD_POSITION) && (position < HEADER_GAP_POSITION))
+                        driveData(0xFB & mask);
+                        // Let descriptor-only reads advance past the remaining data.
+                        requestNextSector();
+                    } else {
+                        const bool abandonedHeader = (position < HEADER_SIZE);
+                        if (abandonedHeader)
                         {
-                            // Let descriptor-only reads advance past the remaining data.
-                            requestNextSector();
-                        } else {
-                            // Resume searching at the gap after an abandoned header.
-                            if (position < HEADER_SIZE)
-                            {
-                                position = HEADER_SIZE;
-                                bufferIndex = (sectorBufferIndex + HEADER_SIZE) & (BUFFER_SIZE - 1);
-                            }
-                            size_t gapPosition = (position >= HEADER_GAP_POSITION) ?
-                                position - HEADER_GAP_POSITION : position - HEADER_SIZE;
-                            headPosition = position + 1;
-                            status = (gapPosition < NON_GAP_READS) ? 0xFF :
-                                ((gapPosition < NON_GAP_READS + GAP_READS) ? 0xFB : 0xFD);
+                            position = HEADER_SIZE;
                         }
+                        const size_t gapPosition = (position >= HEADER_GAP_POSITION) ?
+                            position - HEADER_GAP_POSITION : position - HEADER_SIZE;
+                        const uint8_t status = (gapPosition < NON_GAP_READS) ? 0xFF :
+                            ((gapPosition < NON_GAP_READS + GAP_READS) ? 0xFB : 0xFD);
+                        driveData(status & mask);
+                        // Resume searching at the gap after an abandoned header.
+                        if (abandonedHeader)
+                        {
+                            bufferIndex = (sectorBufferIndex + HEADER_SIZE) & (BUFFER_SIZE - 1);
+                        }
+                        headPosition = position + 1;
                     }
                 }
-                // The image trailer's write protection clears status bit zero.
-                data = status & ~((state & WRITE_PROTECTED) / WRITE_PROTECTED);
             }
-            return selected;
         }
 
         inline void writeControl(uint8_t data) __attribute__((always_inline, optimize("O3")))
