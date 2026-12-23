@@ -4,171 +4,84 @@
 
 extern bool menuPrintDebug(bool clearDebug, const char *fmt, ...);
 
+void TzxPlayerZXTeensy::sendTapeCommand(block_type_t block, uint16_t zero, uint16_t one,
+    uint32_t count, uint8_t finalBits, size_t position, uint16_t firstData, uint8_t firstDataSize)
+{
+    // Pack the command
+    uint8_t command[COMMAND_SIZE + 2] = {
+        uint8_t(block), uint8_t(zero), uint8_t(zero >> 8), uint8_t(one), uint8_t(one >> 8)
+    };
+    const uint32_t sourcePosition = position;
+    memcpy(command + COMMAND_COUNT_OFFSET, &count, sizeof(count));
+    command[COMMAND_FINAL_BITS_OFFSET] = finalBits;
+    memcpy(command + COMMAND_POSITION_OFFSET, &sourcePosition, sizeof(sourcePosition));
+
+    // Add the first data, consumed with the command
+    command[COMMAND_SIZE] = firstData & 0xFF;
+    command[COMMAND_SIZE + 1] = firstData >> 8;
+    dataBuffer.writeBlock(command, COMMAND_SIZE + firstDataSize);
+}
+
 void TzxPlayerZXTeensy::sendStopCommand()
 {
-    uint8_t command[10];
-    command[0] = BLOCK_STOP;
-    command[1] = 0;
-    command[2] = 0;
-    command[3] = 0;
-    command[4] = 0;
-    command[5] = 0;
-    command[6] = 0;
-    command[7] = 0;
-    command[8] = 0;
-    command[9] = 0;
-    dataBuffer.writeBlock(command, 10);
+    sendTapeCommand(BLOCK_STOP, 0, 0, 0, 0, tapePosition);
 }
 
-void TzxPlayerZXTeensy::sendLevelCommand(uint8_t level)
+void TzxPlayerZXTeensy::sendLevelCommand(uint8_t level, size_t position)
 {
-    uint8_t command[10];
-    command[0] = ((level != 0) ? BLOCK_HIGH : BLOCK_LOW);
-    command[1] = 0;
-    command[2] = 0;
-    command[3] = 0;
-    command[4] = 0;
-    command[5] = 0;
-    command[6] = 0;
-    command[7] = 0;
-    command[8] = 0;
-    command[9] = 0;
-    dataBuffer.writeBlock(command, 10);
-}
-
-void TzxPlayerZXTeensy::sendPulseCommand(uint16_t length)
-{
-    uint8_t command[10];
-    command[0] = BLOCK_SYNC;
-    command[1] = length & 0xFF;
-    command[2] = (length & 0xFF00) >> 8;
-    command[3] = command[1];
-    command[4] = command[2];
-    command[5] = 0x01;
-    command[6] = 0x00;
-    command[7] = 0x00;
-    command[8] = 0x00;
-    command[9] = 0x01;
-    dataBuffer.writeBlock(command, 10);
+    sendTapeCommand((level != 0) ? BLOCK_HIGH : BLOCK_LOW, 0, 0, 0, 0, position);
 }
 
 void TzxPlayerZXTeensy::sendPulseSeqCommand(uint8_t numPulses, uint16_t firstLength)
 {
-    uint8_t command[12];
-    command[0] = BLOCK_PULSES;
-    command[1] = 0;
-    command[2] = 0;
-    command[3] = 0;
-    command[4] = 0;
-    command[5] = numPulses;
-    command[6] = 0;
-    command[7] = 0;
-    command[8] = 0;
-    command[9] = 0;
-    command[10] = firstLength & 0xFF;
-    command[11] = (firstLength & 0xFF00) >> 8;
-    dataBuffer.writeBlock(command, 12);
+    sendTapeCommand(BLOCK_PULSES, 0, 0, numPulses, 0, tapePosition - 2, firstLength, 2);
 }
 
-void TzxPlayerZXTeensy::sendPauseCommand(uint16_t durationMs)
+void TzxPlayerZXTeensy::sendPauseCommand(uint16_t durationMs, size_t position)
 {
     // Pulse width is 1ms
-    uint8_t command[10];
     uint32_t numBytes = durationMs / 8;
-    uint16_t numFinalBits = durationMs % 8;
+    uint8_t numFinalBits = durationMs % 8;
     if (numFinalBits > 0)
     {
         ++numBytes;
     } else {
         numFinalBits = 8;
     }
-    command[0] = BLOCK_PAUSE;
-    command[1] = 0xAC;
-    command[2] = 0x0D;
-    command[3] = command[1];
-    command[4] = command[2];
-    command[5] = numBytes & 0xFF;
-    command[6] = (numBytes & 0xFF00) >> 8;
-    command[7] = (numBytes & 0xFF0000) >> 16;
-    command[8] = (numBytes & 0xFF000000) >> 24;
-    command[9] = numFinalBits;
-    dataBuffer.writeBlock(command, 10);
+    sendTapeCommand(BLOCK_PAUSE, 0x0DAC, 0x0DAC, numBytes, numFinalBits, position);
 }
 
 void TzxPlayerZXTeensy::sendPilotCommand(uint16_t numPulses, uint16_t pulseLength)
 {
-    uint8_t command[10];
     uint32_t numBytes = numPulses / 8;
-    uint16_t numFinalBits = numPulses % 8;
+    uint8_t numFinalBits = numPulses % 8;
     if (numFinalBits > 0)
     {
         ++numBytes;
     } else {
         numFinalBits = 8;
     }
-    command[0] = BLOCK_PILOT;
-    command[1] = pulseLength & 0xFF;
-    command[2] = (pulseLength & 0xFF00) >> 8;
-    command[3] = command[1];
-    command[4] = command[2];
-    command[5] = numBytes & 0xFF;
-    command[6] = (numBytes & 0xFF00) >> 8;
-    command[7] = (numBytes & 0xFF0000) >> 16;
-    command[8] = (numBytes & 0xFF000000) >> 24;
-    command[9] = numFinalBits;
-    dataBuffer.writeBlock(command, 10);
+    sendTapeCommand(BLOCK_PILOT, pulseLength, pulseLength, numBytes, numFinalBits,
+        tapeBlockPosition);
 }
 
 void TzxPlayerZXTeensy::sendSyncCommand(uint16_t firstLength, uint16_t secondLength)
 {
-    uint8_t command[10];
-    command[0] = BLOCK_SYNC;
-    command[1] = firstLength & 0xFF;
-    command[2] = (firstLength & 0xFF00) >> 8;
-    command[3] = secondLength & 0xFF;
-    command[4] = (secondLength & 0xFF00) >> 8;
-    command[5] = 0x01;
-    command[6] = 0x00;
-    command[7] = 0x00;
-    command[8] = 0x00;
-    command[9] = 0x02;
-    dataBuffer.writeBlock(command, 10);
+    sendTapeCommand(BLOCK_SYNC, firstLength, secondLength, 1, 2, tapeBlockPosition);
 }
 
 void TzxPlayerZXTeensy::sendDataCommand(uint16_t zeroLength, uint16_t oneLength,
     uint32_t numBytes, uint8_t numFinalBits, uint8_t firstByte)
 {
-    uint8_t command[11];
-    command[0] = BLOCK_DATA;
-    command[1] = zeroLength & 0xFF;
-    command[2] = (zeroLength & 0xFF00) >> 8;
-    command[3] = oneLength & 0xFF;
-    command[4] = (oneLength & 0xFF00) >> 8;
-    command[5] = numBytes & 0xFF;
-    command[6] = (numBytes & 0xFF00) >> 8;
-    command[7] = (numBytes & 0xFF0000) >> 16;
-    command[8] = (numBytes & 0xFF000000) >> 24;
-    command[9] = numFinalBits;
-    command[10] = firstByte;
-    dataBuffer.writeBlock(command, 11);
+    sendTapeCommand(BLOCK_DATA, zeroLength, oneLength, numBytes, numFinalBits,
+        tapePosition - 1, firstByte, 1);
 }
 
 void TzxPlayerZXTeensy::sendSamplesCommand(uint16_t pulseLength,
     uint32_t numBytes, uint8_t numFinalBits, uint8_t firstByte)
 {
-    uint8_t command[11];
-    command[0] = BLOCK_SAMPLES;
-    command[1] = pulseLength & 0xFF;
-    command[2] = (pulseLength & 0xFF00) >> 8;
-    command[3] = command[1];
-    command[4] = command[2];
-    command[5] = numBytes & 0xFF;
-    command[6] = (numBytes & 0xFF00) >> 8;
-    command[7] = (numBytes & 0xFF0000) >> 16;
-    command[8] = (numBytes & 0xFF000000) >> 24;
-    command[9] = numFinalBits;
-    command[10] = firstByte;
-    dataBuffer.writeBlock(command, 11);
+    sendTapeCommand(BLOCK_SAMPLES, pulseLength, pulseLength, numBytes, numFinalBits,
+        tapePosition - 1, firstByte, 1);
 }
 
 void TzxPlayerZXTeensy::insertStandardSpeedBlock(uint32_t numBytes, uint8_t flag)
@@ -178,15 +91,15 @@ void TzxPlayerZXTeensy::insertStandardSpeedBlock(uint32_t numBytes, uint8_t flag
     sendDataCommand(855, 1710, numBytes, 8, flag);
 }
 
-void TzxPlayerZXTeensy::insertPauseBlock(uint16_t durationMs)
+void TzxPlayerZXTeensy::insertPauseBlock(uint16_t durationMs, size_t position)
 {
     if (durationMs > 0)
     {
-        sendPulseCommand(0xDAC);
+        sendTapeCommand(BLOCK_SYNC, 0x0DAC, 0x0DAC, 1, 1, position);
         if (durationMs > 1)
         {
-            sendLevelCommand(0);
-            sendPauseCommand(durationMs - 1);
+            sendLevelCommand(0, position);
+            sendPauseCommand(durationMs - 1, position);
         }
     }
 }
@@ -200,6 +113,10 @@ bool TzxPlayerZXTeensy::runTape()
         if (currentBlock <= BLOCK_STOP)
         {
             currentLevel = !currentLevel;
+            if (currentBlock == BLOCK_PULSES)
+            {
+                playbackPosition += 2;
+            }
         }
         if (doublePulse)
         {
@@ -209,15 +126,21 @@ bool TzxPlayerZXTeensy::runTape()
             pulseData <<= 1;
             ++pulseShiftCount;
             doublePulse = (currentBlock == BLOCK_DATA);
-        } else if (numBytes > 0)
-        {
-            if (!runTapeNextByte())
+        } else {
+            if ((currentBlock == BLOCK_DATA) || (currentBlock == BLOCK_SAMPLES))
+            {
+                ++playbackPosition;
+            }
+            if (numBytes > 0)
+            {
+                if (!runTapeNextByte())
+                {
+                    return false;
+                }
+            } else if (!runTapeNextBlock())
             {
                 return false;
             }
-        } else if (!runTapeNextBlock())
-        {
-            return false;
         }
         elapsed -= pulseDuration;
         if (currentBlock != BLOCK_SAMPLES)
@@ -253,7 +176,7 @@ bool TzxPlayerZXTeensy::startTape()
 void TzxPlayerZXTeensy::bufferTape()
 {
     if ((dataBlockSize > 0) &&
-        (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_SIZE)))
+        (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_BUFFER_RESERVE)))
     {
         manageTape(false);
         uint16_t count = truncateTapeLength(
@@ -268,16 +191,16 @@ void TzxPlayerZXTeensy::bufferTape()
         }
         if (dataBlockSize == 0)
         {
-            insertPauseBlock(pauseAfterBlock);
+            insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
         }
     }
     if ((dataBlockSize == 0) &&
-        (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_SIZE)))
+        (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_BUFFER_RESERVE)))
     {
         if (!tapeBufferStarted)
         {
-            insertPauseBlock(1000);
+            insertPauseBlock(1000, tapePosition);
             tapeBufferStarted = true;
         }
 
@@ -296,6 +219,10 @@ void TzxPlayerZXTeensy::bufferTape()
         } else {
             tapeBufferEnded = true;
             isBuffering = false;
+            if (!isPlaying && (currentBlock == BLOCK_IDLE) && !dataBuffer.canRead())
+            {
+                playbackPosition = tapeLength;
+            }
         }
     }
 }
@@ -313,7 +240,7 @@ bool TzxPlayerZXTeensy::loadStandardSpeedBlock()
         dataBlockSize -= count;
         if (dataBlockSize == 0)
         {
-            insertPauseBlock(pauseAfterBlock);
+            insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
         }
         return true;
@@ -345,7 +272,7 @@ bool TzxPlayerZXTeensy::loadTurboSpeedBlock()
         dataBlockSize -= count;
         if (dataBlockSize == 0)
         {
-            insertPauseBlock(pauseAfterBlock);
+            insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
         }
         return true;
@@ -371,7 +298,7 @@ bool TzxPlayerZXTeensy::loadPureDataBlock()
         dataBlockSize -= count;
         if (dataBlockSize == 0)
         {
-            insertPauseBlock(pauseAfterBlock);
+            insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
         }
         return true;
@@ -413,7 +340,7 @@ bool TzxPlayerZXTeensy::loadDirectRecordingBlock()
         dataBlockSize -= count;
         if (dataBlockSize == 0)
         {
-            insertPauseBlock(pauseAfterBlock);
+            insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
         }
         return true;
@@ -423,6 +350,7 @@ bool TzxPlayerZXTeensy::loadDirectRecordingBlock()
 
 bool TzxPlayerZXTeensy::loadFromTape()
 {
+    tapeBlockPosition = tapePosition;
     if (isTzxTapeFile)
     {
         if (tapePosition < tapeLength)
@@ -494,7 +422,7 @@ bool TzxPlayerZXTeensy::loadFromTape()
                         uint16_t durationMs = readTapeWord();
                         if (durationMs > 0)
                         {
-                            insertPauseBlock(durationMs);
+                            insertPauseBlock(durationMs, tapeBlockPosition);
                         } else {
                             sendStopCommand();
                         }
@@ -636,7 +564,7 @@ bool TzxPlayerZXTeensy::loadFromTape()
                         length = truncateTapeLength(length | (readTapeWord() << 16));
                         if (length >= 1)
                         {
-                            sendLevelCommand(readTapeByte());
+                            sendLevelCommand(readTapeByte(), tapeBlockPosition);
                             ignoreTapeData(length - 1);
                         }
                         return loadFromTape();
@@ -716,7 +644,7 @@ bool TzxPlayerZXTeensy::loadFromTape()
     return false;
 }
 
-bool TzxPlayerZXTeensy::decodeBasicHeader(char* blockName)
+FLASHMEM bool TzxPlayerZXTeensy::decodeBasicHeader(char* blockName)
 {
     // Decode tape header
     char tmpName[MAX_PATH];
@@ -792,7 +720,7 @@ bool TzxPlayerZXTeensy::decodeBasicHeader(char* blockName)
     return true;
 }
 
-uint32_t TzxPlayerZXTeensy::doScanTape(bool seekBlock, bool seekRelative,
+FLASHMEM __attribute__((noinline)) uint32_t TzxPlayerZXTeensy::doScanTape(bool seekBlock, bool seekRelative,
     uint32_t blockNum, char (*tapeMarkNames)[MENU_STR_LEN])
 {
     uint8_t index = 0;
@@ -1207,6 +1135,7 @@ FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::seek(uint8_t index)
         currentBlock = BLOCK_IDLE;
         dataBuffer.clear();
         tapePosition = tapeMarkPosition[index];
+        playbackPosition = tapePosition;
         manageTape(false);
     }
 }
@@ -1266,6 +1195,7 @@ FLASHMEM __attribute__((noinline)) bool TzxPlayerZXTeensy::begin(char* fileName,
         } else {
             isTzxTapeFile = false;
         }
+        playbackPosition = tapePosition;
 
         // Enable the player
         enabled = true;
@@ -1307,5 +1237,6 @@ FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::end()
     tapeStackCount = 0;
     tapePosition = 0;
     tapeLength = 0;
+    playbackPosition = 0;
     close();
 }

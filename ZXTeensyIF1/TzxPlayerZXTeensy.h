@@ -30,9 +30,16 @@ class TzxPlayerZXTeensy
         } block_type_t;
 
     protected :
+        // Buffered commands are 14 bytes
+        // A standard block can queue pilot, sync, data and three pause commands.
+        static const size_t COMMAND_COUNT_OFFSET = 5;
+        static const size_t COMMAND_FINAL_BITS_OFFSET = COMMAND_COUNT_OFFSET + sizeof(uint32_t);
+        static const size_t COMMAND_POSITION_OFFSET = COMMAND_FINAL_BITS_OFFSET + 1;
+        static const size_t COMMAND_SIZE = COMMAND_POSITION_OFFSET + sizeof(uint32_t);
+        static const size_t COMMAND_BUFFER_RESERVE = (6 * COMMAND_SIZE) + 4;
+
         static const size_t DATA_BUFFER_SIZE = 1024;
         static const size_t TAPE_BUFFER_SIZE = 128;
-        static const size_t COMMAND_SIZE = 64;
         RingBuffer<DATA_BUFFER_SIZE> dataBuffer;
         volatile bool enabled;
         volatile bool isBuffering;
@@ -63,6 +70,8 @@ class TzxPlayerZXTeensy
         volatile size_t bufferFillPosition;
         volatile size_t tapePosition;
         volatile size_t tapeLength;
+        size_t tapeBlockPosition;
+        volatile size_t playbackPosition;
         volatile uint32_t dataBlockSize;
         volatile uint16_t pauseAfterBlock;
         volatile bool tapeBufferStarted;
@@ -85,11 +94,13 @@ class TzxPlayerZXTeensy
         uint8_t tapeMarkCount;
 
     protected :
+        void sendTapeCommand(block_type_t block, uint16_t zero, uint16_t one,
+            uint32_t count, uint8_t finalBits, size_t position,
+            uint16_t firstData = 0, uint8_t firstDataSize = 0);
         void sendStopCommand();
-        void sendLevelCommand(uint8_t level);
-        void sendPulseCommand(uint16_t length);
+        void sendLevelCommand(uint8_t level, size_t position);
         void sendPulseSeqCommand(uint8_t numPulses, uint16_t firstLength);
-        void sendPauseCommand(uint16_t durationMs);
+        void sendPauseCommand(uint16_t durationMs, size_t position);
         void sendPilotCommand(uint16_t numPulses, uint16_t pulseLength);
         void sendSyncCommand(uint16_t firstLength, uint16_t secondLength);
         void sendDataCommand(uint16_t zeroLength, uint16_t oneLength,
@@ -98,7 +109,7 @@ class TzxPlayerZXTeensy
             uint8_t numFinalBits, uint8_t firstByte);
 
         void insertStandardSpeedBlock(uint32_t numBytes, uint8_t flag);
-        void insertPauseBlock(uint16_t durationMs);
+        void insertPauseBlock(uint16_t durationMs, size_t position);
 
         bool loadStandardSpeedBlock();
         bool loadTurboSpeedBlock();
@@ -187,18 +198,24 @@ class TzxPlayerZXTeensy
         {
             if (dataBuffer.canRead())
             {
-                currentBlock = (block_type_t)dataBuffer.readRaw();
-                zeroDuration = dataBuffer.readRaw();
-                zeroDuration |= (dataBuffer.readRaw() << 8);
-                oneDuration = dataBuffer.readRaw();
-                oneDuration |= (dataBuffer.readRaw() << 8);
-                numBytes = dataBuffer.readRaw();
-                numBytes |= (dataBuffer.readRaw() << 8);
-                numBytes |= (dataBuffer.readRaw() << 16);
-                numBytes |= (dataBuffer.readRaw() << 24);
-                numFinalBits = dataBuffer.readRaw();
+                uint8_t command[COMMAND_SIZE];
+                dataBuffer.readFixedBlock(command);
+                currentBlock = (block_type_t)command[0];
+                zeroDuration = command[1] | (uint16_t(command[2]) << 8);
+                oneDuration = command[3] | (uint16_t(command[4]) << 8);
+                uint32_t count;
+                memcpy(&count, command + COMMAND_COUNT_OFFSET, sizeof(count));
+                numBytes = count;
+                numFinalBits = command[COMMAND_FINAL_BITS_OFFSET];
+                uint32_t position;
+                memcpy(&position, command + COMMAND_POSITION_OFFSET, sizeof(position));
+                playbackPosition = position;
             } else {
                 currentBlock = BLOCK_IDLE;
+                if (tapeBufferEnded)
+                {
+                    playbackPosition = tapeLength;
+                }
             }
             if (currentBlock != BLOCK_IDLE)
             {
@@ -270,7 +287,8 @@ class TzxPlayerZXTeensy
             doublePulse(false), pulseData(0xAA), pulseShiftCount(0),
             pulseDuration(0), edgeCycleCount(0), tapeFile(), isStreamed(false),
             isTzxTapeFile(false), tapeBuffer(0), bufferPosition(0), tapeFillPosition(0),
-            bufferFillPosition(0), tapePosition(0), tapeLength(0), dataBlockSize(0),
+            bufferFillPosition(0), tapePosition(0), tapeLength(0), tapeBlockPosition(0),
+            playbackPosition(0), dataBlockSize(0),
             pauseAfterBlock(0), tapeBufferStarted(false), tapeBufferEnded(false),
             tapeBufferAutoPlay(false), tapeStack{}, tapeStackCount(0), stopOn48k(false),
             tapeMarkPosition{}, tapeMarkCount(0)
@@ -355,10 +373,20 @@ class TzxPlayerZXTeensy
             return (currentLevel ? 0x00 : 0x40);
         }
 
-        inline size_t getPosition(size_t* position)
+        unsigned int getProgress() const
         {
-            *position = tapePosition;
-            return tapeLength;
+            const size_t length = tapeLength;
+            const size_t position = playbackPosition;
+            if (length != 0)
+            {
+                if (position < length)
+                {
+                    return 10000.0 * position / length;
+                }
+                // Reserve 100.00% until the final pulse or pause has finished.
+                return isPlaying ? 9999 : 10000;
+            }
+            return 0;
         }
 
         inline size_t savePositionState(size_t* position, size_t* tapeBufferPosition,
@@ -382,6 +410,7 @@ class TzxPlayerZXTeensy
             currentBlock = BLOCK_IDLE;
             dataBuffer.clear();
             tapePosition = position;
+            playbackPosition = position;
             bufferPosition = tapeBufferPosition;
             tapeFillPosition = fillPosition;
             bufferFillPosition = tapeBufferFillPosition;

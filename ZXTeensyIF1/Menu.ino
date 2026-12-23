@@ -1125,15 +1125,9 @@ char* menuGenerateInGame(char* ptr)
     {
         if (tzxEnabled)
         {
-            size_t position;
-            size_t length = tzxPlayer.getPosition(&position);
-            double temp = position;
-            temp = (temp * 100) / length;
-            int a = temp;
-            temp *= 100;
-            int b = (int)(temp) % 100;
-            if (snprintf(label, (MENU_STR_LEN + 1), "  \x16  Tape %d.%02d%%", a, b) >=
-                (MENU_STR_LEN + 1))
+            const uint16_t progress = tzxPlayer.getProgress();
+            if (snprintf(label, (MENU_STR_LEN + 1), "  \x16  Tape %u.%02u%%",
+                (progress / 100), (progress % 100)) >= (MENU_STR_LEN + 1))
             {
                 label[MENU_STR_LEN] = 0;
             }

@@ -72,13 +72,9 @@ static FASTRUN __attribute__((noinline, optimize("O3"))) void hdmiCdcUpdateOsd(u
             {
                 hdmiCdcOsdText[length++] = ' ';
             }
-            size_t position;
-            const size_t tapeLength = tzxPlayer.getPosition(&position);
-            const unsigned progress = (tapeLength && (position < tapeLength)) ?
-                (10000.0 * position / tapeLength) : (tapeLength ? 10000 : 0);
+            const unsigned int progress = tzxPlayer.getProgress();
             length += snprintf(hdmiCdcOsdText + length, sizeof(hdmiCdcOsdText) - length,
-                "\x1E\x1F %u.%02u%% ",
-                (progress / 100), (progress % 100));
+                "\x1E\x1F %u.%02u%% ", (progress / 100), (progress % 100));
         } else {
             hdmiCdcOsdText[length++] = ' ';
         }
