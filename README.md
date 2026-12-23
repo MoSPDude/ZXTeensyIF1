@@ -633,7 +633,8 @@ The following ROMs are provided by the Teensy, listed in priority order,
 | VTX5000 modem | VTX5000 register write to I/O port 0xXXFF with bit 5 clear | VTX5000 register write to I/O port 0xXXFF with bit 5 set | The first register write after reset is ignored. |
 | ZXC2/ZXC3 cartridge | ZXC2/ZXC3 address-banking access in addresses 0x3FC0-0x3FFF, or post-M1 access to address 0x0008/0x1708 when used as Shadow ROM | ZXC2/ZXC3 address-banking access in addresses 0x3FC0-0x3FFF, or post-M1 access to address 0x0700 when used as Shadow ROM | For ZXC2, address bits 0-3 select the 16KB bank and bit 4 pages in/out. ZXC3 uses bits 0-2 for the bank and bit 3 to enter flash-write handling. Bit 5 locks further ZXC2/ZXC3 paging. |
 | Dandanator/MLD cartridge | Dandanator/MLD slow-pulse or fast command bank select | Dandanator/MLD page-out command | Commands 1-32 select slots, command 33 pages out, command 34 pages out and locks, and command 40 performs the fast bank/control command. |
-| Snapshot/state loader | Snapshot/state loader start | Access to address 0x3FFF advances loader banks; the final access pages out | Used for generated snapshot/state loader ROMs. |
+| Currah MicroSpeech | Access to address 0x0038 while MicroSpeech is enabled | Next access to address 0x0038 | The menu and snapshot/state loader take priority over MicroSpeech. |
+| Snapshot/state loader | Snapshot/state loader start | Access to address 0x3FFF advances loader banks; the final access pages out | Second-highest priority ROM, below the Menu ROM. |
 | Menu ROM | Menu NMI target at address 0x0066, from any current ROM | Post-M1 access to address 0x003B | Highest priority ROM. I/O port 0xXXBF selects the active menu RAM page, and I/O port 0xXXEB is used for menu commands and selections. |
 
 ## I/O port mapping

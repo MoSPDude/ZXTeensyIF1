@@ -490,7 +490,7 @@ char* menuInsertInGameStatus(char* ptr)
 {
     // Show current ROMs
     char label[(MENU_STR_LEN + 1)];
-    if (snprintf(label, (MENU_STR_LEN + 1), " > ROM: --------- RAM: %d%s",
+    if (snprintf(label, (MENU_STR_LEN + 1), " > ROM: ---------- RAM: %d%s",
         (spectrumBankM & 0x07), ((spectrumBankM & 0x20) ? " LOCK" : ""))
         >= (MENU_STR_LEN + 1))
     {
@@ -561,12 +561,21 @@ char* menuInsertInGameStatus(char* ptr)
     {
         label[15] = 'd';
     }
+#ifdef HDMI_CDC_OUTPUT
+    if (IS_ROM_PAGED(ROM_USPEECH))
+    {
+        label[16] = 'U';
+    } else if (uspeechEnabled)
+    {
+        label[16] = 'u';
+    }
+#endif
     if (IS_ROM_PAGED(ROM_SNA))
     {
-        label[16] = 'S';
+        label[17] = 'S';
     } else if (snaLoaderPresent)
     {
-        label[16] = 's';
+        label[17] = 's';
     }
     ptr = menuInsertSetting(MENU_ACTION_SETTING, SETTING_ACTION_NO_OP,
         ptr, label, 0);

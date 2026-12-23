@@ -621,6 +621,7 @@ peripheral ROMs:
 | **v / V** | VTX5000 modem |
 | **z / Z** | ZXC2 or ZXC3 cartridge |
 | **d / D**, after the cartridge indicator | Dandanator cartridge |
+| **u / U** | Currah MicroSpeech |
 | **s / S** | Snapshot loader |
 
 Lowercase means the peripheral is enabled or present; uppercase means its ROM

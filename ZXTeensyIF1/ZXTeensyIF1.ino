@@ -154,9 +154,10 @@ typedef enum {
     ROM_MODEM,
     ROM_ZXC2,
     ROM_MLD,
-    ROM_SNA,
     // ROM_USPEECH uses a separate 2KB ROM array
     ROM_USPEECH,
+    // Snapshot loader ROM is second-highest priority, below the Menu ROM
+    ROM_SNA,
     // Menu ROM as highest priority
     ROM_MENU
 } rom_select_t;
@@ -3490,8 +3491,8 @@ inline void updateRomIndex(bool pageNow)
     // a paging write takes the same lookup path for every ROM.
     static constexpr bank_select_t banks[] = {
         BANK_ROM0, BANK_ROM1, BANK_ROM2, BANK_ROM3, BANK_IF1, BANK_MF128,
-        BANK_DIVMMC, BANK_LPRINT, BANK_RAM, BANK_RAM, BANK_RAM, BANK_RAM,
-        BANK_USPEECH, BANK_MENU };
+        BANK_DIVMMC, BANK_LPRINT, BANK_RAM, BANK_RAM, BANK_RAM, BANK_USPEECH,
+        BANK_RAM, BANK_MENU };
     static_assert(sizeof(banks) / sizeof(banks[0]) == ROM_MENU + 1, "Missing ROM bank");
     const unsigned highest = 31U - __builtin_clz(romPaged | 1U);
     const rom_select_t selected = (highest < ROM_MENU) ? (rom_select_t)highest : ROM_MENU;
@@ -3945,7 +3946,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
         // Perform MLD, or ZXC2 address based paging
         uint16_t address = decodeAddress(gpioSix);
 #ifdef HDMI_CDC_OUTPUT
-        if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU))
+        if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA))
         {
             isrUspeechWriteEvent(address, data);
         }
@@ -4270,7 +4271,7 @@ FASTRUN void isrWrEvent(uint32_t gpioSix)
         // Perform I/O write access
         uint8_t port_ = decodeLowAddress(gpioSix);
 #ifdef HDMI_CDC_OUTPUT
-        if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) &&
+        if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA) &&
             !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
         {
             isrUspeechWriteEvent(decodeAddress(gpioSix), data);
@@ -5188,7 +5189,7 @@ FASTRUN void isrRomReadEvent(uint16_t address, uint32_t gpioNine)
 inline void isrPortReadEvent(uint32_t gpioSix)
 {
 #ifdef HDMI_CDC_OUTPUT
-    if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) &&
+    if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA) &&
         !(GPIO9_DR & ROMCS_IN_PIN_BITMASK))
     {
         const uint16_t address = decodeAddress(gpioSix);
@@ -5460,7 +5461,7 @@ inline void isrRdEvent(uint32_t gpioSix)
             // These reads cannot change cartridge banks or finish a snapshot.
             // NMI entry and the 0x3FC0-0x3FFF cartridge window use the full path.
 #ifdef HDMI_CDC_OUTPUT
-            if (uspeechEnabled && !IS_ROM_PAGED(ROM_MENU) && (address == 0x0038))
+            if (uspeechEnabled && !IS_ROM_PRIORITY(ROM_SNA) && (address == 0x0038))
             {
                 isrUspeechReadEvent(address);
             } else if ((romSelected == ROM_USPEECH) &&
