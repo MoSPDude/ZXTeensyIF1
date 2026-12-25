@@ -391,11 +391,10 @@ The Teensy publishes measured line length in one aligned 32-bit word,
 keeping the GPIO bus-capture interrupt enabled throughout timing updates.
 
 The Pico buffers up to 6144 video-control events plus 192 reconstructed display
-lines in each of five source-frame buffers. Two buffers retain the even and odd
-output fields, two hold completed frames awaiting the next HDMI boundary, and
-one collects the next source frame. If a burst needs another buffer, the Pico
-reuses the oldest unplayed frame so collection continues and the two newer
-frames can reach the next HDMI boundary. Each display line holds both Timex
+lines in each of six source-frame buffers. Two buffers retain the even and odd
+output fields, three hold completed frames awaiting playback, and one collects
+the next source frame. If a burst needs another buffer, the Pico reuses the
+oldest unplayed frame so collection continues. Each display line holds both Timex
 files' bitmap and attribute bytes from the screen selected at that source line.
 Screen writes update the source RAM image directly and consume no event slots,
 so full-screen redraws cannot exhaust the control-event buffer. The source RAM
@@ -427,9 +426,9 @@ Before the first source-frame marker, both HDMI fields render the live mirrored
 screen RAM. This displays Spectrum RAM testing and ESXDOS initialisation while
 the Spectrum has interrupts disabled. A reset returns to this untimed display
 without waiting for a new interrupt acknowledge. Once source timing starts,
-live RAM remains visible until the first completed frame reaches an HDMI frame
-boundary. That frame fills both output fields until the next completed frame
-arrives, then consecutive frames are woven into their normal even/odd fields.
+live RAM remains visible until the first completed frame is handed off for HDMI
+output. That frame fills both output fields until the next completed frame is
+handed off, then consecutive frames are woven into their normal even/odd fields.
 
 The acknowledge cycle is a software-only frame reference rather than the
 ULA's physical vertical-sync edge. It is absent while the Spectrum has
@@ -493,10 +492,16 @@ partial reads, staging-ring wrap, backpressure and bounded audio catch-up.
 
 At each HDMI frame boundary, the core-1 scanline interrupt uses a short, fixed
 retry window to assign completed raster buffers to alternating output fields.
-This permits the 50 Hz source-frame and output-frame handoffs to coincide
-normally. Each field independently replays its palette, mode, border and screen
-selection events. If core 0 still holds the buffer lock, core 1 keeps the old
-fields and retries on subsequent even physical lines in the top border. This
+It normally advances one source frame per refresh and keeps a completed frame
+in reserve, adding about 20 ms of video latency to absorb late USB arrivals.
+With three completed frames ready, it advances two and retains the reserve to
+catch up when the source and HDMI clocks drift. During startup or after the
+queue runs dry, a lone completed frame waits one extra refresh for a successor,
+then plays so quiet screens can settle.
+
+Each field independently replays its palette, mode, border and screen selection
+events. If core 0 still holds the buffer lock, core 1 keeps the old fields and
+retries on subsequent even physical lines in the top border. This
 avoids repeatedly missing the same phase on every output frame. A delayed
 handoff can leave a prefix of that frame's top border from the held fields;
 once the Spectrum pixel area begins, field selection stays fixed until the
@@ -509,7 +514,7 @@ This prevents USB/audio processing on core 0 from evicting code or lookup data
 needed by the core-1 video interrupt from the shared flash cache. Core 0 also
 prepares RGB565 palette snapshots: the video interrupt copies prepared colours
 at frame boundaries instead of making 64 palette-conversion calls. These
-snapshots add 1,024 bytes across the four raster buffers.
+snapshots add 1,536 bytes across the six raster buffers.
 
 Debugger-visible `hdmiTimingCounters` records the longest scanline callback in
 microseconds, callbacks lasting at least the 32 us physical line period, and

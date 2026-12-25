@@ -10,8 +10,9 @@
 namespace zx {
 namespace {
 
-// Keep two playing fields, two ready fields and one frame under construction.
-constexpr size_t kRasterBufferCount = 2 * kRasterOutputFieldCount + 1;
+// Keep two playing fields, one ready frame in reserve, room for two arrivals
+// and one frame under construction.
+constexpr size_t kRasterBufferCount = 2 * kRasterOutputFieldCount + 2;
 constexpr size_t kRasterEventsPerFrame = 6144;
 constexpr size_t kOutputLockAttempts = 64;
 constexpr uint32_t kRasterRecoveryQuietUs = 100000;
@@ -21,6 +22,12 @@ enum class BufferState : uint8_t {
   kFree,
   kCollecting,
   kReady,
+  kPlaying,
+};
+
+enum class OutputPacing : uint8_t {
+  kIdle,
+  kPriming,
   kPlaying,
 };
 
@@ -76,6 +83,7 @@ RasterFrameBuffer frameBuffers[kRasterBufferCount];
 critical_section_t frameBufferLock;
 int8_t collectingBuffer = 0;
 RasterPlayback playingFields[kRasterOutputFieldCount];
+OutputPacing outputPacing = OutputPacing::kIdle;
 uint16_t currentTimestamp = 0;
 uint16_t sourceLinePixels = 448;
 size_t nextDisplayLine = 0;
@@ -450,6 +458,7 @@ void initializeRasterEvents() {
   noteSourceActivity();
   resetGeneration = 0;
   playingResetGeneration = 0;
+  outputPacing = OutputPacing::kIdle;
   fieldSequenceValid = false;
   fieldSequenceOrigin = 0;
   for (size_t i = 0; i < kUlaPlusPaletteSize; ++i) {
@@ -557,7 +566,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
   collectingBuffer = findFreeBuffer();
   if (collectingBuffer == kNoBuffer) {
     // Keep collecting when USB catches up in a burst. Reuse the oldest
-    // unplayed frame so both newer fields can reach the next HDMI boundary.
+    // unplayed frame to keep newer frames available for playback.
     // The source image still includes every write made in the skipped frame.
     collectingBuffer = findOldestReadyBuffer();
     if (collectingBuffer != kNoBuffer) {
@@ -705,6 +714,7 @@ bool __not_in_flash_func(beginRasterOutputFrame)() {
     return false;
   }
   if (playingResetGeneration != resetGeneration) {
+    outputPacing = OutputPacing::kIdle;
     for (size_t field = 0; field < kRasterOutputFieldCount; ++field) {
       RasterPlayback &playing = playingFields[field];
       if (playing.buffer != kNoBuffer) {
@@ -717,7 +727,31 @@ bool __not_in_flash_func(beginRasterOutputFrame)() {
   }
   playingResetGeneration = resetGeneration;
 
-  for (;;) {
+  size_t readyCount = 0;
+  for (const RasterFrameBuffer &frame : frameBuffers) {
+    if (frame.state == BufferState::kReady) {
+      ++readyCount;
+    }
+  }
+
+  // Build a reserve on startup and after a stall. Give a lone frame one
+  // refresh to gain a successor, then show it so quiet screens can settle.
+  // With three ready, catch up once and keep a frame to cover late arrivals.
+  size_t framesToPlay;
+  if (readyCount >= 2) {
+    outputPacing = OutputPacing::kPlaying;
+    framesToPlay = readyCount >= 3 ? 2 : 1;
+  } else if (readyCount == 1) {
+    framesToPlay = outputPacing == OutputPacing::kIdle ? 0 : 1;
+    if (outputPacing != OutputPacing::kPlaying) {
+      outputPacing = (outputPacing == OutputPacing::kIdle)
+          ? OutputPacing::kPriming : OutputPacing::kIdle;
+    }
+  } else {
+    framesToPlay = 0;
+    outputPacing = OutputPacing::kIdle;
+  }
+  for (size_t played = 0; played < framesToPlay; ++played) {
     const int8_t ready = findOldestReadyBuffer();
     if (ready == kNoBuffer) {
       break;
