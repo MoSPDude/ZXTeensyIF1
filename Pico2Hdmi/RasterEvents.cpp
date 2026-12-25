@@ -93,12 +93,7 @@ volatile uint32_t resetGeneration = 0;
 uint32_t playingResetGeneration = 0;
 bool fieldSequenceValid = false;
 uint8_t fieldSequenceOrigin = 0;
-uint8_t sourcePalette[kUlaPlusPaletteSize] = {};
-uint8_t sourceModeRegister = 0x40;
-uint8_t sourceMode = 0;
-TimexState sourceTimex = {};
-uint8_t sourceBorderColour = 0;
-uint8_t sourceMemoryControl = 0;
+RasterVideoState sourceVideoState = {};
 uint8_t sourceSequence = 0;
 bool recoveryPending = false;
 bool recoveryIdle = false;
@@ -108,6 +103,15 @@ uint8_t recoveryFramesRemaining = kRasterOutputFieldCount;
 void noteSourceActivity() {
   recoveryIdle = false;
   recoveryFramesRemaining = kRasterOutputFieldCount;
+}
+
+void noteRasterDisplayWrites(size_t count) {
+  noteSourceActivity();
+  if (collectingBuffer == kNoBuffer) {
+    recoveryPending = true;
+    rasterEventCounters.eventOverflows =
+        rasterEventCounters.eventOverflows + count;
+  }
 }
 
 bool __not_in_flash_func(tryEnterFrameBufferLock)() {
@@ -191,19 +195,6 @@ void __not_in_flash_func(applyEvent)(const RasterEvent &event) {
   }
 }
 
-void captureSourceState(RasterVideoState &state) {
-  for (size_t i = 0; i < kUlaPlusPaletteSize; ++i) {
-    state.palette[i] = sourcePalette[i];
-    // Decode on core 0, never rebuild 64 colours in the video DMA interrupt.
-    state.paletteRgb565[i] = ulaPlusColourRgb565(sourcePalette[i]);
-  }
-  state.modeRegister = sourceModeRegister;
-  state.mode = sourceMode;
-  state.timex = sourceTimex;
-  state.borderColour = sourceBorderColour;
-  state.memoryControl = sourceMemoryControl;
-}
-
 void __not_in_flash_func(copyRasterVideoState)(RasterVideoState &destination,
                                                 const RasterVideoState &source) {
   volatile uint32_t *output =
@@ -233,9 +224,9 @@ void __not_in_flash_func(capturePlaybackState)(RasterVideoState &state) {
 }
 
 void captureSourceDisplayLine(RasterDisplayLine &line, size_t y) {
-  const size_t screen = sourceTimex.active
-                            ? sourceTimex.screen
-                            : ((sourceMemoryControl & 0x08) != 0 ? 1 : 0);
+  const size_t screen = sourceVideoState.timex.active
+                            ? sourceVideoState.timex.screen
+                            : ((sourceVideoState.memoryControl & 0x08) != 0 ? 1 : 0);
   const uint8_t *display = machineState.displayFile[screen];
   const size_t bitmap = ((y & 0xc0) << 5) | ((y & 0x07) << 8) |
                         ((y & 0x38) << 2);
@@ -277,24 +268,26 @@ void __not_in_flash_func(applySourceState)(const RasterVideoState &state) {
 
 void updateSourceState(uint8_t selectedRegister, uint8_t data) {
   if (selectedRegister < kUlaPlusPaletteSize) {
-    sourcePalette[selectedRegister] = data;
+    // Prepare the changed colour once so frame snapshots only copy the palette.
+    sourceVideoState.palette[selectedRegister] = data;
+    sourceVideoState.paletteRgb565[selectedRegister] = ulaPlusColourRgb565(data);
   } else if ((selectedRegister & 0xc0) == 0x40) {
-    sourceModeRegister = selectedRegister;
-    sourceMode = data;
-    sourceTimex = decodeTimexControl(selectedRegister, true);
+    sourceVideoState.modeRegister = selectedRegister;
+    sourceVideoState.mode = data;
+    sourceVideoState.timex = decodeTimexControl(selectedRegister, true);
   }
 }
 
 void updateSourceTimexState(uint8_t data) {
-  sourceTimex = decodeTimexControl(data, false);
+  sourceVideoState.timex = decodeTimexControl(data, false);
 }
 
 void updateSourceBorderState(uint8_t data) {
-  sourceBorderColour = data & 0x07;
+  sourceVideoState.borderColour = data & 0x07;
 }
 
 void updateSourceMemoryControlState(uint8_t data) {
-  sourceMemoryControl = data;
+  sourceVideoState.memoryControl = data;
 }
 
 bool sameEventTarget(const RasterEvent &left, EventType rightType,
@@ -344,12 +337,12 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data,
       ? (currentTimestamp & ~kRasterPhaseMask) | (phase & kRasterPhaseMask)
       : currentTimestamp;
 
-  critical_section_enter_blocking(&frameBufferLock);
+  // Core 0 owns the collecting buffer until it publishes it as ready. Keep
+  // event coalescing outside the handoff lock so USB interrupts can run.
   if (collectingBuffer == kNoBuffer) {
     recoveryPending = true;
     rasterEventCounters.eventOverflows =
         rasterEventCounters.eventOverflows + 1;
-    critical_section_exit(&frameBufferLock);
     return true;
   }
 
@@ -381,7 +374,6 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data,
     recoveryPending = true;
     rasterEventCounters.eventOverflows =
         rasterEventCounters.eventOverflows + 1;
-    critical_section_exit(&frameBufferLock);
     return true;
   }
 
@@ -395,10 +387,9 @@ bool queueRasterEvent(EventType type, uint8_t selectedRegister, uint8_t data,
     // Top-cropped writes only establish the state for the first visible line.
     // Capture that state on core 0 so core 1 never has to replay the cropped
     // prefix in its HSTX DMA interrupt.
-    captureSourceState(collecting.visibleStartState);
+    collecting.visibleStartState = sourceVideoState;
     collecting.firstVisibleEvent = collecting.count;
   }
-  critical_section_exit(&frameBufferLock);
   return true;
 }
 
@@ -461,17 +452,13 @@ void initializeRasterEvents() {
   outputPacing = OutputPacing::kIdle;
   fieldSequenceValid = false;
   fieldSequenceOrigin = 0;
-  for (size_t i = 0; i < kUlaPlusPaletteSize; ++i) {
-    sourcePalette[i] = 0;
-  }
-  sourceModeRegister = 0x40;
-  sourceMode = 0;
-  sourceTimex = {};
-  sourceBorderColour = 0;
-  sourceMemoryControl = 0;
+  sourceVideoState = {};
+  sourceVideoState.modeRegister = 0x40;
 }
 
 void resetRasterEvents() {
+  sourceVideoState = {};
+  sourceVideoState.modeRegister = 0x40;
   critical_section_enter_blocking(&frameBufferLock);
   ++resetGeneration;
   sourceTimingActive = false;
@@ -481,14 +468,6 @@ void resetRasterEvents() {
   currentTimestamp = 0;
   sourceLinePixels = 448;
   nextDisplayLine = 0;
-  for (size_t i = 0; i < kUlaPlusPaletteSize; ++i) {
-    sourcePalette[i] = 0;
-  }
-  sourceModeRegister = 0x40;
-  sourceMode = 0;
-  sourceTimex = {};
-  sourceBorderColour = 0;
-  sourceMemoryControl = 0;
   fieldSequenceValid = false;
   fieldSequenceOrigin = 0;
 
@@ -532,7 +511,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
       collecting.firstVisibleEvent = 0;
       collecting.sequence = sequence;
       collecting.linePixels = sourceLinePixels;
-      captureSourceState(collecting.visibleStartState);
+      collecting.visibleStartState = sourceVideoState;
       collecting.state = BufferState::kCollecting;
     }
     critical_section_exit(&frameBufferLock);
@@ -544,7 +523,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
     const uint8_t sequenceDelta =
         static_cast<uint8_t>(sequence - completed.sequence);
     if (sequenceDelta == 1) {
-      captureSourceState(completed.endState);
+      completed.endState = sourceVideoState;
       completed.ordinal = nextFrameOrdinal++;
       completed.state = BufferState::kReady;
     } else {
@@ -579,7 +558,7 @@ void beginRasterSourceFrame(uint8_t sequence) {
     collecting.firstVisibleEvent = 0;
     collecting.sequence = sequence;
     collecting.linePixels = sourceLinePixels;
-    captureSourceState(collecting.visibleStartState);
+    collecting.visibleStartState = sourceVideoState;
     collecting.state = BufferState::kCollecting;
   }
   critical_section_exit(&frameBufferLock);
@@ -610,17 +589,34 @@ bool queueRasterDisplayWrite(uint16_t address, uint8_t data) {
 
   // Keep a complete source-side image so a later buffer can recover after a
   // marker gap or temporary lack of a free frame buffer.
-  noteSourceActivity();
   machineState.displayFile[screen][offset] = data;
-
-  if (collectingBuffer == kNoBuffer) {
-    recoveryPending = true;
-    rasterEventCounters.eventOverflows =
-        rasterEventCounters.eventOverflows + 1;
-  }
+  noteRasterDisplayWrites(1);
   // setRasterTimestamp() captures each completed line from this source RAM.
   // Later erases cannot alter that line, and memory writes need no event slots.
   return true;
+}
+
+bool queueRasterDisplayRepeat(uint16_t first, uint16_t last, uint8_t data) {
+  size_t firstScreen, firstOffset, lastScreen, lastOffset;
+  if (sourceTimingActive &&
+      resolveDisplayFileAddress(first, firstScreen, firstOffset) &&
+      resolveDisplayFileAddress(last, lastScreen, lastOffset) &&
+      firstScreen == lastScreen &&
+      (firstOffset < kTimexSecondDisplayOffset) ==
+          (lastOffset < kTimexSecondDisplayOffset)) {
+    // All writes belong to one display file at one raster timestamp. Keep
+    // byte order for the live display before the first frame is handed off.
+    volatile uint8_t *display = machineState.displayFile[firstScreen];
+    const int step = firstOffset < lastOffset ? 1 : -1;
+    for (size_t offset = firstOffset; offset != lastOffset; offset += step) {
+      display[offset] = data;
+    }
+    display[lastOffset] = data;
+    noteRasterDisplayWrites(1 + (step > 0 ? lastOffset - firstOffset
+                                        : firstOffset - lastOffset));
+    return true;
+  }
+  return false;
 }
 
 void serviceRasterRecovery(uint32_t nowUs) {
@@ -652,7 +648,7 @@ void serviceRasterRecovery(uint32_t nowUs) {
   for (size_t y = 0; y < kSpectrumHeight; ++y) {
     captureSourceDisplayLine(recovered.displayLines[y], y);
   }
-  captureSourceState(recovered.visibleStartState);
+  recovered.visibleStartState = sourceVideoState;
   recovered.endState = recovered.visibleStartState;
   recovered.count = 0;
   recovered.firstVisibleEvent = 0;
@@ -773,8 +769,6 @@ bool __not_in_flash_func(beginRasterOutputFrame)() {
       frameBuffers[previous].count = 0;
       frameBuffers[previous].state = BufferState::kFree;
     }
-    playing.event = frame.firstVisibleEvent;
-    copyRasterVideoState(playing.videoState, frame.visibleStartState);
     frame.state = BufferState::kPlaying;
     rasterEventCounters.playedFrames = rasterEventCounters.playedFrames + 1;
   }

@@ -69,6 +69,8 @@ void serviceRasterRecovery(uint32_t nowUs);
 // source-frame timing is active, including when a write had to be dropped, so
 // callers never apply a late frame-buffered write immediately.
 bool queueRasterDisplayWrite(uint16_t address, uint8_t data);
+// Handle an inclusive timed repeat if both endpoints share one display file.
+bool queueRasterDisplayRepeat(uint16_t first, uint16_t last, uint8_t data);
 bool queueRasterUlaPlusWrite(uint8_t selectedRegister, uint8_t data);
 bool queueRasterTimexWrite(uint8_t data);
 bool queueRasterBorderWrite(uint8_t data, uint8_t phase = 0);

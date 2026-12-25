@@ -45,10 +45,10 @@ constexpr uint32_t packPixels(uint16_t left, uint16_t right) {
   return left | (static_cast<uint32_t>(right) << 16);
 }
 
-constexpr size_t bitmapOffset(size_t y, size_t characterColumn) {
+constexpr size_t bitmapOffset(size_t y) {
   // The ULA stores scanlines in thirds, then character rows, then pixel rows.
   return ((y & 0xc0) << 5) | ((y & 0x07) << 8) |
-         ((y & 0x38) << 2) | characterColumn;
+         ((y & 0x38) << 2);
 }
 
 inline __attribute__((always_inline)) void attributeColours(
@@ -188,6 +188,7 @@ void __not_in_flash_func(renderUlaScanline)(uint32_t *pixels, size_t y,
   const uint8_t *display = machineState.displayFile[screenNumber];
   const RasterDisplayLine *line = rasterDisplayLine(screenY, field);
   uint32_t *output = pixels + kBorderLeft;
+  const size_t bitmapRow = bitmapOffset(screenY);
 
   if (timexMode == 0x06) {
     // The SCLD alternates an eight-pixel column from the primary file with
@@ -199,10 +200,9 @@ void __not_in_flash_func(renderUlaScanline)(uint32_t *pixels, size_t y,
         packPixels(highResolutionInk, highResolutionPaper),
         packPixels(highResolutionInk, highResolutionInk),
     };
-    const size_t offset = bitmapOffset(screenY, 0);
-    const uint8_t *primary = line ? line->bitmap[0] : display + offset;
+    const uint8_t *primary = line ? line->bitmap[0] : display + bitmapRow;
     const uint8_t *secondary = line ? line->bitmap[1]
-                                    : display + kTimexSecondDisplayOffset + offset;
+                                    : display + kTimexSecondDisplayOffset + bitmapRow;
     // Decode four packed pixel pairs per byte without per-pixel branches.
     // Weaving needs a fresh 512-pixel render on every physical HDMI line.
     for (size_t column = 0; column < 32; ++column) {
@@ -226,23 +226,26 @@ void __not_in_flash_func(renderUlaScanline)(uint32_t *pixels, size_t y,
   const size_t displayFile = timexMode == 0x01 ? 1 : 0;
   const size_t attributeRow =
       displayBase + kBitmapSize + (screenY >> 3) * 32;
+  const uint8_t *bitmap = line ? line->bitmap[displayFile]
+                               : display + displayBase + bitmapRow;
+  const uint8_t *attributes = line ? line->attributes[displayFile]
+                                   : display + attributeRow;
+  if (timexMode == 0x02) {
+    attributes = line ? line->bitmap[1]
+                      : display + kTimexSecondDisplayOffset + bitmapRow;
+  }
 
+  // Select the rows once and expand eight doubled pixels per attribute.
   for (size_t column = 0; column < 32; ++column) {
-    const size_t pixelOffset = bitmapOffset(screenY, column);
-    uint8_t bitmap = line ? line->bitmap[displayFile][column]
-                          : display[displayBase + pixelOffset];
-    const uint8_t attribute =
-        timexMode == 0x02
-            ? (line ? line->bitmap[1][column]
-                    : display[kTimexSecondDisplayOffset + pixelOffset])
-            : (line ? line->attributes[displayFile][column]
-                    : display[attributeRow + column]);
+    const uint8_t bits = bitmap[column];
     uint16_t ink;
     uint16_t paper;
-    attributeColours(attribute, ulaPlusEnabled, frameNumber, ink, paper);
-
-    for (uint8_t mask = 0x80; mask != 0; mask >>= 1) {
-      *output++ = duplicatePixel((bitmap & mask) != 0 ? ink : paper);
+    attributeColours(attributes[column], ulaPlusEnabled, frameNumber, ink, paper);
+    const uint32_t inkPixels = duplicatePixel(ink);
+    const uint32_t paperPixels = duplicatePixel(paper);
+#pragma GCC unroll 8
+    for (int bit = 7; bit >= 0; --bit) {
+      *output++ = (bits & (1u << bit)) != 0 ? inkPixels : paperPixels;
     }
   }
 }

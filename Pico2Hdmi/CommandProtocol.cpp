@@ -223,12 +223,24 @@ void CommandParser::push(uint8_t byte) {
         dispatchWrite(incrementalAddress_, kEscape);
         state_ = State::kIncrementalData;
       } else if (byte <= 0x7f) {
-        // Count the preceding data byte as the first copy. Dispatch every
-        // additional write so repeated data retains normal raster ordering.
-        for (uint8_t copy = 1; copy < byte; ++copy) {
-          incrementalAddress_ = static_cast<uint16_t>(
-              incrementalAddress_ + incrementalAddressStep_);
-          dispatchWrite(incrementalAddress_, incrementalData_);
+        // Count the preceding byte as the first copy. Resolve a timed screen
+        // span once, and dispatch writes individually if it crosses a display
+        // file boundary or targets another device.
+        const uint16_t first = static_cast<uint16_t>(
+            incrementalAddress_ + incrementalAddressStep_);
+        const uint16_t last = static_cast<uint16_t>(
+            incrementalAddress_ + incrementalAddressStep_ * (byte - 1));
+        if (byte > 2 &&
+            queueRasterDisplayRepeat(first, last, incrementalData_)) {
+          incrementalAddress_ = last;
+          protocolCounters.completedCommands =
+              protocolCounters.completedCommands + byte - 1;
+        } else {
+          for (uint8_t copy = 1; copy < byte; ++copy) {
+            incrementalAddress_ = static_cast<uint16_t>(
+                incrementalAddress_ + incrementalAddressStep_);
+            dispatchWrite(incrementalAddress_, incrementalData_);
+          }
         }
         state_ = State::kIncrementalData;
       } else if (byte == kRunEnd) {
