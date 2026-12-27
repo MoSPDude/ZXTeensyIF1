@@ -51,7 +51,7 @@ void TzxPlayerZXTeensy::sendPauseCommand(uint16_t durationMs, size_t position)
     sendTapeCommand(BLOCK_PAUSE, 0x0DAC, 0x0DAC, numBytes, numFinalBits, position);
 }
 
-void TzxPlayerZXTeensy::sendPilotCommand(uint16_t numPulses, uint16_t pulseLength)
+void TzxPlayerZXTeensy::sendPilotCommand(uint32_t numPulses, uint16_t pulseLength)
 {
     uint32_t numBytes = numPulses / 8;
     uint8_t numFinalBits = numPulses % 8;
@@ -175,6 +175,12 @@ bool TzxPlayerZXTeensy::startTape()
 
 void TzxPlayerZXTeensy::bufferTape()
 {
+    bool loaded = false;
+    if ((generalizedBlock.endPosition != 0) && (dataBlockSize == 0))
+    {
+        bufferGeneralizedDataBlock();
+        loaded = true;
+    }
     if ((dataBlockSize > 0) &&
         (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_BUFFER_RESERVE)))
     {
@@ -193,9 +199,10 @@ void TzxPlayerZXTeensy::bufferTape()
         {
             insertPauseBlock(pauseAfterBlock, tapePosition);
             pauseAfterBlock = 0;
+            generalizedBlock.endPosition = 0;
         }
     }
-    if ((dataBlockSize == 0) &&
+    if ((generalizedBlock.endPosition == 0) && (dataBlockSize == 0) &&
         (dataBuffer.getFree() > (TAPE_BUFFER_SIZE + COMMAND_BUFFER_RESERVE)))
     {
         if (!tapeBufferStarted)
@@ -206,16 +213,7 @@ void TzxPlayerZXTeensy::bufferTape()
 
         if (loadFromTape())
         {
-            // Start the tape running, if not already
-            if (tapeBufferAutoPlay)
-            {
-                tapeBufferAutoPlay = false;
-                if (!isPlaying && startTape())
-                {
-                    edgeCycleCount = ARM_DWT_CYCCNT;
-                    isPlaying = true;
-                }
-            }
+            loaded = true;
         } else {
             tapeBufferEnded = true;
             isBuffering = false;
@@ -223,6 +221,17 @@ void TzxPlayerZXTeensy::bufferTape()
             {
                 playbackPosition = tapeLength;
             }
+        }
+    }
+
+    // Start the tape once a loader has queued something to play
+    if (loaded && tapeBufferAutoPlay && dataBuffer.canRead())
+    {
+        tapeBufferAutoPlay = false;
+        if (!isPlaying && startTape())
+        {
+            edgeCycleCount = ARM_DWT_CYCCNT;
+            isPlaying = true;
         }
     }
 }
@@ -348,6 +357,224 @@ bool TzxPlayerZXTeensy::loadDirectRecordingBlock()
     return false;
 }
 
+FLASHMEM bool TzxPlayerZXTeensy::readGeneralizedDataBlock(generalized_block_t& block, bool cachePilot)
+{
+    // Record where to resume scanning if this block is incompatible
+    const uint32_t length = readTapeDword();
+    block.endPosition = tapePosition + truncateTapeLength(length);
+    if ((length >= 14) && (block.endPosition - tapePosition == length) &&
+        (tapePosition + 14 <= tapeFillPosition))
+    {
+        // Read the pause and the layout of the pilot and data sections
+        block.pauseMs = readTapeWord();
+        uint32_t pilotRecords = readTapeDword();
+        uint8_t maxPilotPulses = readTapeByte();
+        uint8_t pilotAlphabet = readTapeByte();
+        block.dataBits = readTapeDword();
+        uint8_t maxDataPulses = readTapeByte();
+        uint8_t dataAlphabet = readTapeByte();
+
+        // Size the pilot table when the block contains pilot records
+        // NOTE: A zero pilot alphabet size represents 256 symbols
+        block.pilotSymbols = pilotRecords ? (pilotAlphabet ? pilotAlphabet : 256) : 0;
+        block.pilotSymbolSize = 1 + 2 * maxPilotPulses;
+        size_t pilotTableSize = block.pilotSymbols * block.pilotSymbolSize;
+
+        // Each of the two data symbols has a flag and two pulse lengths
+        size_t dataTableSize = block.dataBits ? 10 : 0;
+        size_t dataSize = (block.dataBits / 8) + ((block.dataBits % 8) != 0);
+
+        // This is not a full implementation - only accept binary data and alternating pilot/sync
+        // pulses that can map to existing blocks
+        if (((pilotRecords == 0) || (maxPilotPulses > 0)) &&
+            ((block.dataBits == 0) || ((maxDataPulses == 2) && (dataAlphabet == 2))) &&
+            (uint64_t(pilotRecords) * 3 + pilotTableSize + dataTableSize + dataSize ==
+                block.endPosition - tapePosition))
+        {
+            // Locate the pilot definitions, the end of the pilot records and the packed data
+            block.pilotTablePosition = tapePosition;
+            block.dataPosition = block.endPosition - dataSize;
+            block.pilotEndPosition = block.dataPosition - dataTableSize;
+
+            // Check that each pilot symbol starts with an edge and supplies a pulse to play
+            for (uint16_t i = 0; i < block.pilotSymbols; ++i)
+            {
+                manageTape(false);
+                if ((tapePosition + block.pilotSymbolSize) <= tapeFillPosition)
+                {
+                    const volatile uint8_t* symbol = getTapeBufferPtr();
+                    if ((symbol[0] == 0) && ((symbol[1] | symbol[2]) != 0))
+                    {
+                        if (isStreamed && cachePilot)
+                        {
+                            // When streaming from the file, copy the symbol table OUTSIDE
+                            // the rolling file buffer
+                            memcpy((void*)(tapeBuffer + FILE_BUFFER_SIZE + (i * block.pilotSymbolSize)),
+                                (const void*)symbol, block.pilotSymbolSize);
+                        }
+                        ignoreTapeData(block.pilotSymbolSize);
+                        continue;
+                    }
+                }
+                return false;
+            }
+
+            // Skip over the pilot records to read the bit timings
+            tapePosition = block.pilotEndPosition;
+            if (dataTableSize > 0)
+            {
+                manageTape(false);
+                if (block.dataPosition <= tapeFillPosition)
+                {
+                    uint8_t zeroFlags = readTapeByte();
+                    block.zeroLength = readTapeWord();
+                    uint16_t zeroSecondLength = readTapeWord();
+                    uint8_t oneFlags = readTapeByte();
+                    block.oneLength = readTapeWord();
+                    uint16_t oneSecondLength = readTapeWord();
+
+                    // Check for two equal pulses per bit and the normal starting edge
+                    return ((zeroFlags | oneFlags) == 0) && (block.zeroLength > 0) &&
+                        (block.oneLength > 0) && (block.zeroLength == zeroSecondLength) &&
+                        (block.oneLength == oneSecondLength);
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+FLASHMEM void TzxPlayerZXTeensy::bufferGeneralizedDataBlock()
+{
+    // Use the pilot table in the loaded image or the streamed tape's cached copy
+    const volatile uint8_t* pilotTable = tapeBuffer +
+        (isStreamed ? FILE_BUFFER_SIZE : generalizedBlock.pilotTablePosition);
+
+    // Queue a bounded batch of pilot and sync commands before the packed data.
+    for (size_t i = 0; (i < TAPE_BUFFER_SIZE / COMMAND_SIZE) &&
+        (dataBuffer.getFree() >= (COMMAND_BUFFER_RESERVE + COMMAND_SIZE)) &&
+        ((generalizedPilotRepeats > 0) || (tapePosition < generalizedBlock.pilotEndPosition)); ++i)
+    {
+        // Read the next pilot record once the current symbol's repetitions are queued
+        if (generalizedPilotRepeats == 0)
+        {
+            manageTape(false);
+            if ((tapePosition + 3 <= tapeFillPosition) &&
+                (*getTapeBufferPtr() < generalizedBlock.pilotSymbols))
+            {
+                generalizedPilotSymbol = readTapeByte();
+                generalizedPilotRepeats = readTapeWord();
+                const volatile uint8_t* symbol = pilotTable +
+                    (generalizedPilotSymbol * generalizedBlock.pilotSymbolSize);
+
+                // Count the pulses to emit for each repetition
+                // NOTE: The first zero-length entry ends the symbol
+                generalizedPilotPulse = 0;
+                generalizedPilotPulses = 0;
+                for (uint16_t p = 1; p < generalizedBlock.pilotSymbolSize; p += 2)
+                {
+                    if ((symbol[p] | symbol[p + 1]) == 0)
+                    {
+                        break;
+                    }
+                    ++generalizedPilotPulses;
+                }
+            } else {
+                // Skip the rest of the block if the pilot record cannot be used
+                tapePosition = generalizedBlock.endPosition;
+                generalizedBlock.endPosition = 0;
+                return;
+            }
+        }
+
+        // Use pilot commands for repeated single pulses or equal pairs
+        // Use sync commands to queue the remaining pulse patterns
+        if (generalizedPilotRepeats > 0)
+        {
+            const volatile uint8_t* pulse = pilotTable +
+                (generalizedPilotSymbol * generalizedBlock.pilotSymbolSize) +
+                (1 + (2 * generalizedPilotPulse));
+            uint16_t firstLength = pulse[0] | (uint16_t(pulse[1]) << 8);
+            if (generalizedPilotPulses == 1)
+            {
+                sendPilotCommand(generalizedPilotRepeats, firstLength);
+                generalizedPilotRepeats = 0;
+            } else if (generalizedPilotPulse + 1 < generalizedPilotPulses)
+            {
+                uint16_t secondLength = pulse[2] | (uint16_t(pulse[3]) << 8);
+                if ((generalizedPilotPulses == 2) && (firstLength == secondLength))
+                {
+                    sendPilotCommand(2 * uint32_t(generalizedPilotRepeats), firstLength);
+                    generalizedPilotRepeats = 0;
+                } else {
+                    sendSyncCommand(firstLength, secondLength);
+                    generalizedPilotPulse += 2;
+                }
+            } else {
+                sendTapeCommand(BLOCK_SYNC, firstLength, firstLength, 1, 1, tapeBlockPosition);
+                ++generalizedPilotPulse;
+            }
+
+            // Return to the first pulse for the next repetition of this symbol
+            if ((generalizedPilotRepeats > 0) && (generalizedPilotPulse == generalizedPilotPulses))
+            {
+                generalizedPilotPulse = 0;
+                --generalizedPilotRepeats;
+            }
+        }
+    }
+
+    // Start the packed data once the pilot stream is fully queued
+    if ((generalizedPilotRepeats == 0) && (tapePosition == generalizedBlock.pilotEndPosition) &&
+        (dataBuffer.getFree() > TAPE_BUFFER_SIZE + COMMAND_BUFFER_RESERVE))
+    {
+        tapePosition = generalizedBlock.dataPosition;
+        if (generalizedBlock.dataBits > 0)
+        {
+            manageTape(false);
+            if (tapePosition < tapeFillPosition)
+            {
+                // Queue the first byte with the command and let the tape refill copy the rest
+                uint32_t count = generalizedBlock.endPosition - tapePosition;
+                uint8_t finalBits = 1 + ((generalizedBlock.dataBits - 1) % 8);
+                sendDataCommand(generalizedBlock.zeroLength, generalizedBlock.oneLength,
+                    count, finalBits, readTapeByte());
+                dataBlockSize = count - 1;
+            } else {
+                tapePosition = generalizedBlock.endPosition;
+                generalizedBlock.endPosition = 0;
+                return;
+            }
+        }
+
+        // Queue the pause here or defer it until the refill path queues the remaining data
+        if (dataBlockSize > 0)
+        {
+            pauseAfterBlock = generalizedBlock.pauseMs;
+        } else {
+            insertPauseBlock(generalizedBlock.pauseMs, tapePosition);
+            generalizedBlock.endPosition = 0;
+        }
+    }
+}
+
+FLASHMEM bool TzxPlayerZXTeensy::loadGeneralizedDataBlock()
+{
+    if (readGeneralizedDataBlock(generalizedBlock, true))
+    {
+        tapePosition = generalizedBlock.pilotTablePosition +
+            (generalizedBlock.pilotSymbols * generalizedBlock.pilotSymbolSize);
+        generalizedPilotRepeats = 0;
+        bufferGeneralizedDataBlock();
+    } else {
+        tapePosition = generalizedBlock.endPosition;
+        generalizedBlock.endPosition = 0;
+    }
+    return true;
+}
+
 bool TzxPlayerZXTeensy::loadFromTape()
 {
     tapeBlockPosition = tapePosition;
@@ -405,14 +632,21 @@ bool TzxPlayerZXTeensy::loadFromTape()
                     }
                     break;
                 case 0x18 :
-                case 0x19 :
-                    // CSW Recording, Generalized Data
+                    // CSW Recording
                     if (hasTapeLength(4))
                     {
                         uint32_t length = readTapeWord();
                         length = truncateTapeLength(length | (readTapeWord() << 16));
                         ignoreTapeData(length);
                         return loadFromTape();
+                    }
+                    break;
+                case 0x19 :
+                    // Load compatible Generalized Data Block
+                    if (((tapeLength - tapePosition) >= 4) &&
+                        (tapeFillPosition >= (tapePosition + 4)))
+                    {
+                        return loadGeneralizedDataBlock();
                     }
                     break;
                 case 0x20 :
@@ -853,8 +1087,7 @@ FLASHMEM __attribute__((noinline)) uint32_t TzxPlayerZXTeensy::doScanTape(bool s
                 }
                 break;
             case 0x18 :
-            case 0x19 :
-                // CSW Recording, Generalized Data
+                // CSW Recording
                 if (hasTapeLength(4))
                 {
                     uint32_t length = readTapeWord();
@@ -863,13 +1096,40 @@ FLASHMEM __attribute__((noinline)) uint32_t TzxPlayerZXTeensy::doScanTape(bool s
                     if (tapeMarkNames != 0)
                     {
                         if (snprintf(tapeMarkNames[index], MENU_STR_LEN,
-                            "UNSUPPORTED ID %d", blockId) >= MENU_STR_LEN)
+                            "UNSUPPORTED ID 0x%02x", blockId) >= MENU_STR_LEN)
                         {
                             tapeMarkNames[index][(MENU_STR_LEN - 1)] = 0;
                         }
                         tapeMarkPosition[index] = blockPosition;
                         ++index;
                     }
+                }
+                break;
+            case 0x19 :
+                // Generalized Data
+                if (((tapeLength - tapePosition) >= 4) &&
+                    (tapeFillPosition >= (tapePosition + 4)))
+                {
+                    if (tapeMarkNames != 0)
+                    {
+                        generalized_block_t block;
+                        if (readGeneralizedDataBlock(block, false))
+                        {
+                            snprintf(tapeMarkNames[index], MENU_STR_LEN, "Generalized Data %uB",
+                                (unsigned int)(block.endPosition - block.dataPosition));
+                        } else {
+                            snprintf(tapeMarkNames[index], MENU_STR_LEN, "UNSUPPORTED ID 0x%02x",
+                                blockId);
+                        }
+                        tapeMarkNames[index][(MENU_STR_LEN - 1)] = 0;
+                        tapeMarkPosition[index] = blockPosition;
+                        ++index;
+                        tapePosition = block.endPosition;
+                    } else {
+                        ignoreTapeData(truncateTapeLength(readTapeDword()));
+                    }
+                } else {
+                    tapePosition = tapeLength;
                 }
                 break;
             case 0x20 :
@@ -937,7 +1197,7 @@ FLASHMEM __attribute__((noinline)) uint32_t TzxPlayerZXTeensy::doScanTape(bool s
                     if (tapeMarkNames != 0)
                     {
                         if (snprintf(tapeMarkNames[index], MENU_STR_LEN,
-                            "UNSUPPORTED ID %d", blockId) >= MENU_STR_LEN)
+                            "UNSUPPORTED ID 0x%02x", blockId) >= MENU_STR_LEN)
                         {
                             tapeMarkNames[index][(MENU_STR_LEN - 1)] = 0;
                         }
@@ -1132,6 +1392,8 @@ FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::seek(uint8_t index)
         isBuffering = false;
         tapeBufferEnded = false;
         dataBlockSize = 0;
+        pauseAfterBlock = 0;
+        generalizedBlock.endPosition = 0;
         currentBlock = BLOCK_IDLE;
         dataBuffer.clear();
         tapePosition = tapeMarkPosition[index];
@@ -1230,6 +1492,8 @@ FLASHMEM __attribute__((noinline)) void TzxPlayerZXTeensy::end()
     isBuffering = false;
     tapeBufferEnded = false;
     dataBlockSize = 0;
+    pauseAfterBlock = 0;
+    generalizedBlock.endPosition = 0;
     currentBlock = BLOCK_IDLE;
     dataBuffer.clear();
     enabled = false;

@@ -79,6 +79,25 @@ class TzxPlayerZXTeensy
         volatile bool tapeBufferAutoPlay;
 
         typedef struct {
+            size_t endPosition;
+            size_t pilotTablePosition;
+            size_t pilotEndPosition;
+            size_t dataPosition;
+            uint32_t dataBits;
+            uint16_t pilotSymbols;
+            uint16_t pilotSymbolSize;
+            uint16_t zeroLength;
+            uint16_t oneLength;
+            uint16_t pauseMs;
+        } generalized_block_t;
+
+        generalized_block_t generalizedBlock;
+        uint16_t generalizedPilotRepeats;
+        uint8_t generalizedPilotSymbol;
+        uint8_t generalizedPilotPulse;
+        uint8_t generalizedPilotPulses;
+
+        typedef struct {
             size_t position;
             uint16_t argument;
         } tape_stack_t;
@@ -101,7 +120,7 @@ class TzxPlayerZXTeensy
         void sendLevelCommand(uint8_t level, size_t position);
         void sendPulseSeqCommand(uint8_t numPulses, uint16_t firstLength);
         void sendPauseCommand(uint16_t durationMs, size_t position);
-        void sendPilotCommand(uint16_t numPulses, uint16_t pulseLength);
+        void sendPilotCommand(uint32_t numPulses, uint16_t pulseLength);
         void sendSyncCommand(uint16_t firstLength, uint16_t secondLength);
         void sendDataCommand(uint16_t zeroLength, uint16_t oneLength,
             uint32_t numBytes, uint8_t numFinalBits, uint8_t firstByte);
@@ -116,6 +135,9 @@ class TzxPlayerZXTeensy
         bool loadPureDataBlock();
         bool loadPulseSequenceBlock();
         bool loadDirectRecordingBlock();
+        bool loadGeneralizedDataBlock();
+        bool readGeneralizedDataBlock(generalized_block_t& block, bool cachePilot);
+        void bufferGeneralizedDataBlock();
         bool loadFromTape();
         void manageTape(bool reload);
 
@@ -250,6 +272,12 @@ class TzxPlayerZXTeensy
             return data;
         }
 
+        uint32_t readTapeDword()
+        {
+            uint32_t data = readTapeWord();
+            return data | (uint32_t(readTapeWord()) << 16);
+        }
+
         void insertTapeData(size_t size)
         {
             dataBuffer.writeBlock((uint8_t*)getTapeBufferPtr(), size);
@@ -290,7 +318,9 @@ class TzxPlayerZXTeensy
             bufferFillPosition(0), tapePosition(0), tapeLength(0), tapeBlockPosition(0),
             playbackPosition(0), dataBlockSize(0),
             pauseAfterBlock(0), tapeBufferStarted(false), tapeBufferEnded(false),
-            tapeBufferAutoPlay(false), tapeStack{}, tapeStackCount(0), stopOn48k(false),
+            tapeBufferAutoPlay(false), generalizedBlock{}, generalizedPilotRepeats(0),
+            generalizedPilotSymbol(0), generalizedPilotPulse(0), generalizedPilotPulses(0),
+            tapeStack{}, tapeStackCount(0), stopOn48k(false),
             tapeMarkPosition{}, tapeMarkCount(0)
         {
         }
@@ -396,6 +426,18 @@ class TzxPlayerZXTeensy
             *tapeBufferPosition = bufferPosition;
             *fillPosition = tapeFillPosition;
             *tapeBufferFillPosition = bufferFillPosition;
+            if (generalizedBlock.endPosition != 0)
+            {
+                // Restart at the header to rebuild the pilot and data commands.
+                *position = tapeBlockPosition;
+                if (isStreamed)
+                {
+                    // Save an empty SD window to reload the block from the file on restore.
+                    *tapeBufferPosition = tapeLength;
+                    *fillPosition = tapeLength;
+                    *tapeBufferFillPosition = tapeLength;
+                }
+            }
             return tapeLength;
         }
 
@@ -407,6 +449,8 @@ class TzxPlayerZXTeensy
             isBuffering = false;
             tapeBufferEnded = false;
             dataBlockSize = 0;
+            pauseAfterBlock = 0;
+            generalizedBlock.endPosition = 0;
             currentBlock = BLOCK_IDLE;
             dataBuffer.clear();
             tapePosition = position;

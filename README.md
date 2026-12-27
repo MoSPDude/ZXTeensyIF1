@@ -343,6 +343,35 @@ use the virtual (and real) Microdrives with the SPECTRA version of the Microdriv
 Emulator ROM cartridge (SPECTRA_IF1_ED2_ME_ROM_Formatted.bin) from that page, as
 a ZXC3 Flash cartridge.
 
+#### Tricky demos to test with !!
+
+From the HDF at https://esxdos.zxfiles.net/ , massive thanks go to the authors of the following,
+
+| Folder | Comments |
+| --- | --- |
+| AUDIO/AYCOLL/SNDBYTES | Stability testing |
+| AUDIO/AYCOLL.128/ATARPLAY | A main test for sound and crashes. This found memory corruption in my ZX Spectrum 128K, due to a bad memory chip - other diagnostic tests passed it! |
+| AUDIO/BEEPER/EARSHAVE | A main test for HDMI beeper sound, and crashes. NOTE: Emulators and the ZX Spectrum Next get this wrong |
+| AUDIO/BEEPER/RAIN | A great demo tune, found a few more instabilities! |
+| AUDIO/BEEPER/ONOFFALB | Great test for HDMI beeper sound, as has "ON AND OFF" digitized speech |
+| AUDIO/SPECDRUM | SpecDrum over HDMI testing |
+| DATA/IMAGES/ULAPLUS/* | HDMI ULAplus screens |
+| DATA/IMAGES/ZXSCREEN/* | HDMI regular screens |
+| DEMOS/BORDER/ANGEL | A main test for HDMI border effects |
+| DEMOS/NEWYEAR/HNYF2023 | A main test for the Pico 2 and HDMI CDC protocol - it sends loads of screen data, and tests the USB bandwidth |
+| DEMOS/NEWYEAR/HNY2025 | A main test for the HDMI CDC protocol - found the corruption and CRC errors over USB at the lower bandwidth |
+| DEMOS.128/A/AEON | HDMI testing |
+| DEMOS.128/B/BEYONDSL | HDMI border effects testing |
+| GAMES/DIZZY/DIZZY7 | Testing for stability |
+| GAMES.128/D/DIZZY7RE | Testing for stability |
+| GAMES.TXT/EN/FIVERING | Stability testing |
+| GRAPHICS/GIGASCRS | A main test for HDMI Gigascreen |
+| GRAPHICS/TIMEX/TIMMY | A main test for HDMI Timex effects |
+| GRAPHICS/ULAPLUS/* | HDMI ULAplus tests |
+
+I used a lot of other the other demos and software in that collection - but these above caused notable issues
+that needed debugging!
+
 ## Firmware
 
 * Teensy 4.1
@@ -396,8 +425,8 @@ The ZXTeensyIF1 build statistics are:
 
 ```
 Memory Usage on Teensy 4.1:
-  FLASH: code:216488, data:140900, headers:9200   free for files:7759876
-   RAM1: variables:318624, code:163464, padding:376   free for local variables:41824
+  FLASH: code:218008, data:140900, headers:8704   free for files:7758852
+   RAM1: variables:318656, code:163720, padding:120   free for local variables:41792
    RAM2: variables:497888  free for malloc/new:26400
 ```
 
